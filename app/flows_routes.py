@@ -10,7 +10,7 @@ import re
 from typing import Optional
 
 import requests
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 
 from .db import (
     list_flows, get_flow, create_flow, update_flow, delete_flow,
@@ -185,8 +185,19 @@ def topo_sort(nodes: list, edges: list) -> list:
     return order
 
 
-def _run_flow_sync(req: FlowRunRequest) -> list:
-    """Blocking flow runner — executed in a worker thread."""
+def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
+    """Blocking flow runner — executed in a worker thread.
+
+    If `on_event` is given, it's called synchronously with a dict right
+    before a node starts (`{"event": "node_start", ...}`) and right after it
+    finishes (`{"event": "node_done", ...}`) so a caller (e.g. the WebSocket
+    endpoint below) can stream real-time progress instead of waiting for the
+    whole flow to finish.
+    """
+    def emit(evt, payload):
+        if on_event:
+            on_event({"event": evt, **payload})
+
     nodes = {n["id"]: n for n in req.graph.get("nodes", [])}
     order = topo_sort(req.graph.get("nodes", []), req.graph.get("edges", []))
 
@@ -201,16 +212,19 @@ def _run_flow_sync(req: FlowRunRequest) -> list:
             continue
         ntype = node.get("type")
         title = node.get("title") or nid
+        emit("node_start", {"id": nid, "type": ntype, "title": title})
 
         if ntype == "setvar":
             for v in node.get("vars", []):
                 key = v.get("key")
                 if key:
                     variables[key] = resolve_vars(v.get("value", ""), variables)
-            results.append({
+            result = {
                 "id": nid, "type": "setvar", "title": title, "ok": True,
                 "vars": dict(variables),
-            })
+            }
+            results.append(result)
+            emit("node_done", result)
             continue
 
         if ntype == "request":
@@ -234,24 +248,30 @@ def _run_flow_sync(req: FlowRunRequest) -> list:
                         session.headers[k] = v
                 if cookies:
                     session.cookies.update(cookies)
-                results.append({
+                result = {
                     "id": nid, "type": "request", "title": title, "ok": resp["status"] < 400,
                     "status": resp["status"], "reason": resp["reason"],
                     "response_headers": resp["headers"],
                     "response_body": resp["body"][:5000],
                     "response_body_b64": resp["body_b64"],
                     "vars": dict(variables),
-                })
+                }
+                results.append(result)
+                emit("node_done", result)
             except Exception as e:
-                results.append({
+                result = {
                     "id": nid, "type": "request", "title": title, "ok": False,
                     "error": str(e), "vars": dict(variables),
-                })
+                }
+                results.append(result)
+                emit("node_done", result)
                 # Stop the chain on failure — downstream nodes likely depend on this response.
                 break
             continue
 
-        results.append({"id": nid, "type": ntype, "title": title, "ok": False, "error": "Unknown node type"})
+        result = {"id": nid, "type": ntype, "title": title, "ok": False, "error": "Unknown node type"}
+        results.append(result)
+        emit("node_done", result)
 
     return results
 
@@ -261,3 +281,62 @@ async def run_flow_api(request: Request, req: FlowRunRequest):
     await get_user_id(request)
     results = await asyncio.to_thread(_run_flow_sync, req)
     return {"results": results}
+
+
+@router.websocket("/api/flows/run-ws")
+async def run_flow_ws(websocket: WebSocket):
+    """Real-time flow runner: streams `node_start`/`node_done` events as each
+    node actually executes, instead of waiting for the whole flow to finish.
+
+    Protocol: client connects, sends one JSON message shaped like
+    `FlowRunRequest`, then receives a stream of JSON events until `{"event":
+    "done"}` (or `{"event": "error", ...}` on a bad payload), at which point
+    the server closes the socket.
+    """
+    await websocket.accept()
+
+    # `get_user_id` only touches `.cookies`/`.headers`/`.state`, all of which
+    # WebSocket shares with Request (both extend Starlette's HTTPConnection).
+    try:
+        await get_user_id(websocket)
+    except Exception:
+        await websocket.send_json({"event": "error", "detail": "Login required"})
+        await websocket.close(code=1008)
+        return
+
+    try:
+        raw = await websocket.receive_json()
+        req = FlowRunRequest(**raw)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+    except Exception as e:
+        await websocket.send_json({"event": "error", "detail": "Invalid run request: " + str(e)})
+        await websocket.close(code=1003)
+        return
+
+    loop = asyncio.get_event_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def on_event(evt):
+        loop.call_soon_threadsafe(queue.put_nowait, evt)
+
+    async def run_and_signal():
+        try:
+            await asyncio.to_thread(_run_flow_sync, req, on_event)
+        except Exception as e:
+            on_event({"event": "error", "detail": str(e)})
+        finally:
+            on_event({"event": "done"})
+
+    task = asyncio.create_task(run_and_signal())
+    try:
+        while True:
+            evt = await queue.get()
+            await websocket.send_json(evt)
+            if evt.get("event") in ("done", "error"):
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        task.cancel()
+        await websocket.close()

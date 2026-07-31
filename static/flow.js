@@ -777,38 +777,51 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// Apply a finished node's result to the canvas: ok/fail border + status badge,
+// and cache it for the double-click detail dialog. Shared by both the
+// real-time WebSocket path and the animated HTTP-fallback path.
+function applyNodeResult(r) {
+  const el = document.getElementById('node-' + r.id);
+  if (el) {
+    el.classList.remove('node-running');
+    el.classList.add(r.ok ? 'node-ok' : 'node-fail');
+  }
+
+  let tagText, tagClass;
+  if (r.type === 'setvar') { tagText = 'VAR'; tagClass = 'r-tag-var'; }
+  else if (r.error) { tagText = 'ERR'; tagClass = 'r-tag-fail'; }
+  else { tagText = String(r.status); tagClass = r.ok ? 'r-tag-ok' : 'r-tag-fail'; }
+
+  const statusEl = document.getElementById('node-status-' + r.id);
+  if (statusEl) {
+    statusEl.textContent = tagText;
+    statusEl.className = 'flow-node-status ' + tagClass;
+    statusEl.title = 'Click node to view details';
+  }
+
+  lastRunResults[r.id] = r;
+}
+
+function markNodeRunning(nodeId) {
+  const el = document.getElementById('node-' + nodeId);
+  if (el) {
+    el.classList.add('node-running');
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }
+}
+
 // Sequentially highlight each node as "running" before settling on its final
-// ok/fail state, in the exact order the backend executed them. The run
+// ok/fail state, in the exact order the backend executed them. Used only as
+// a fallback when the real-time WebSocket run isn't available — the run
 // itself already finished server-side by the time we get `results`, but this
-// gives a clear step-by-step visual of what ran and in what order.
+// still gives a clear step-by-step replay of what ran and in what order.
 const RUN_STEP_MS = 450;
 
 async function animateRunResults(results) {
   for (const r of results) {
-    const el = document.getElementById('node-' + r.id);
-    if (el) {
-      el.classList.add('node-running');
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    }
+    markNodeRunning(r.id);
     await sleep(RUN_STEP_MS);
-    if (el) {
-      el.classList.remove('node-running');
-      el.classList.add(r.ok ? 'node-ok' : 'node-fail');
-    }
-
-    let tagText, tagClass;
-    if (r.type === 'setvar') { tagText = 'VAR'; tagClass = 'r-tag-var'; }
-    else if (r.error) { tagText = 'ERR'; tagClass = 'r-tag-fail'; }
-    else { tagText = String(r.status); tagClass = r.ok ? 'r-tag-ok' : 'r-tag-fail'; }
-
-    const statusEl = document.getElementById('node-status-' + r.id);
-    if (statusEl) {
-      statusEl.textContent = tagText;
-      statusEl.className = 'flow-node-status ' + tagClass;
-      statusEl.title = 'Click node to view details';
-    }
-
-    lastRunResults[r.id] = r;
+    applyNodeResult(r);
   }
 }
 
@@ -913,17 +926,75 @@ async function runFlow() {
   };
 
   try {
-    const r = await apiFetch('/api/flows/run', { method: 'POST', body: JSON.stringify(payload) });
-    if (!r.ok) {
-      const detail = await r.text();
-      throw new Error(detail);
-    }
-    const data = await r.json();
-    await animateRunResults(data.results || []);
+    const streamed = await runFlowRealtime(payload);
+    if (!streamed) await runFlowFallback(payload);
   } catch (e) {
     showToast('Run failed: ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.innerHTML = '&#9654; Run';
   }
+}
+
+// Real-time run over a WebSocket: the server streams `node_start`/`node_done`
+// as each node actually executes, so the canvas animation reflects the true
+// execution timing instead of a post-hoc replay. Resolves `true` if the
+// stream connected and ran (even if the flow itself failed/erred — that's
+// still a successful *transport*), or `false` if the socket never connected
+// so the caller should fall back to the plain HTTP run.
+function runFlowRealtime(payload) {
+  return new Promise(resolve => {
+    let settled = false;
+    let connected = false;
+    const finish = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+
+    let ws;
+    try {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(proto + '//' + location.host + '/api/flows/run-ws');
+    } catch (e) {
+      finish(false);
+      return;
+    }
+
+    // If the connection doesn't even open promptly (e.g. a corporate proxy
+    // blocking WebSocket upgrades), give up and let the caller fall back.
+    const connectTimeout = setTimeout(() => { if (!connected) { ws.close(); finish(false); } }, 4000);
+
+    ws.addEventListener('open', () => {
+      connected = true;
+      clearTimeout(connectTimeout);
+      ws.send(JSON.stringify(payload));
+    });
+
+    ws.addEventListener('message', ev => {
+      let evt;
+      try { evt = JSON.parse(ev.data); } catch (e) { return; }
+      if (evt.event === 'node_start') {
+        markNodeRunning(evt.id);
+      } else if (evt.event === 'node_done') {
+        applyNodeResult(evt);
+      } else if (evt.event === 'error') {
+        showToast('Run error: ' + (evt.detail || 'unknown error'), 'error');
+      } else if (evt.event === 'done') {
+        finish(true);
+        ws.close();
+      }
+    });
+
+    ws.addEventListener('close', () => { clearTimeout(connectTimeout); finish(connected); });
+    ws.addEventListener('error', () => { clearTimeout(connectTimeout); finish(false); });
+  });
+}
+
+// HTTP fallback (no WebSocket support/available): run the flow in one shot,
+// then replay the results sequentially onto the canvas.
+async function runFlowFallback(payload) {
+  const r = await apiFetch('/api/flows/run', { method: 'POST', body: JSON.stringify(payload) });
+  if (!r.ok) {
+    const detail = await r.text();
+    throw new Error(detail);
+  }
+  const data = await r.json();
+  await animateRunResults(data.results || []);
 }
