@@ -237,7 +237,9 @@ def _run_flow_sync(req: FlowRunRequest) -> list:
                 results.append({
                     "id": nid, "type": "request", "title": title, "ok": resp["status"] < 400,
                     "status": resp["status"], "reason": resp["reason"],
+                    "response_headers": resp["headers"],
                     "response_body": resp["body"][:5000],
+                    "response_body_b64": resp["body_b64"],
                     "vars": dict(variables),
                 })
             except Exception as e:

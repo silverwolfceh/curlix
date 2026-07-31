@@ -32,6 +32,59 @@ function showToast(msg, type) {
   setTimeout(() => toast.remove(), 3000);
 }
 
+// Case-insensitive header key lookup (mirrors static/app.js).
+function findHeaderKey(headers, name) {
+  const lower = name.toLowerCase();
+  return Object.keys(headers || {}).find(k => k.toLowerCase() === lower);
+}
+
+// Decide whether a response looks like a downloadable file rather than
+// plain text/JSON/HTML meant to be read inline (mirrors static/app.js).
+function isDownloadableContentType(contentType, contentDisposition) {
+  if (contentDisposition && /attachment/i.test(contentDisposition)) return true;
+  if (!contentType) return false;
+  const ct = contentType.toLowerCase().split(';')[0].trim();
+  const textyExceptions = ['application/json', 'application/xml', 'application/javascript', 'application/x-www-form-urlencoded'];
+  if (textyExceptions.includes(ct)) return false;
+  if (ct.startsWith('text/')) return false;
+  return ct.startsWith('application/') || ct.startsWith('image/') || ct.startsWith('audio/') ||
+         ct.startsWith('video/') || ct.startsWith('font/');
+}
+
+// Best-effort filename: Content-Disposition > URL path segment > generic name.
+function filenameFromResponse(url, contentType, contentDisposition) {
+  if (contentDisposition) {
+    const m = /filename\*?=(?:UTF-8'')?"?([^;"]+)"?/i.exec(contentDisposition);
+    if (m && m[1]) return decodeURIComponent(m[1].trim());
+  }
+  try {
+    const path = new URL(url).pathname;
+    const last = path.split('/').filter(Boolean).pop();
+    if (last && last.includes('.')) return last;
+  } catch (_) {}
+  const extMap = {
+    'application/pdf': '.pdf', 'application/zip': '.zip', 'application/octet-stream': '.bin',
+    'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+    'image/svg+xml': '.svg', 'audio/mpeg': '.mp3', 'video/mp4': '.mp4',
+  };
+  const ct = (contentType || '').toLowerCase().split(';')[0].trim();
+  return 'download' + (extMap[ct] || '');
+}
+
+function saveBase64ToFile(b64, contentType, filename) {
+  const bytes = atob(b64);
+  const arr = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+  const blob = new Blob([arr], { type: contentType || 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+}
+
 // ── Theme (mirrors static/app.js, kept in sync via the same localStorage key) ─
 
 (function initTheme() {
@@ -65,6 +118,7 @@ let currentFlowName = 'Untitled Flow';
 let currentGraph = { nodes: [], edges: [] };
 let selectedNodeId = null;
 let _nodeIdCounter = 0;
+let lastRunResults = {};
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -459,6 +513,10 @@ function renderCanvas() {
     div.querySelector('.flow-node-del').addEventListener('click', e => { e.stopPropagation(); deleteNode(node.id); });
     div.querySelector('.flow-port-out').addEventListener('mousedown', e => startConnect(e, node.id));
     div.addEventListener('contextmenu', e => { e.preventDefault(); showNodeContextMenu(e, node.id); });
+    div.addEventListener('dblclick', e => {
+      if (e.target.closest('.flow-node-del')) return;
+      showNodeResultDialog(node.id);
+    });
   });
 
   renderEdges();
@@ -706,7 +764,134 @@ function renderSetvarInspector(insp, node) {
 // ── Run ───────────────────────────────────────────────────────────────────
 
 function clearNodeStatusClasses() {
-  document.querySelectorAll('.flow-node').forEach(el => el.classList.remove('node-ok', 'node-fail'));
+  document.querySelectorAll('.flow-node').forEach(el => el.classList.remove('node-ok', 'node-fail', 'node-running'));
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Sequentially highlight each node as "running" before settling on its final
+// ok/fail state, in the exact order the backend executed them. The run
+// itself already finished server-side by the time we get `results`, but this
+// gives a clear step-by-step visual of what ran and in what order.
+const RUN_STEP_MS = 450;
+
+async function animateRunResults(results) {
+  const list = document.getElementById('results-list');
+  list.innerHTML = '';
+  document.getElementById('results-panel').classList.remove('hidden');
+
+  for (const r of results) {
+    const el = document.getElementById('node-' + r.id);
+    if (el) {
+      el.classList.add('node-running');
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    await sleep(RUN_STEP_MS);
+    if (el) {
+      el.classList.remove('node-running');
+      el.classList.add(r.ok ? 'node-ok' : 'node-fail');
+    }
+
+    const item = document.createElement('div');
+    item.className = 'result-item';
+    item.title = 'Click to view details';
+    const statusText = r.type === 'request'
+      ? (r.error ? 'Error: ' + r.error : (r.status + ' ' + (r.reason || '')))
+      : 'variables set';
+    const titleLine = document.createElement('div');
+    titleLine.className = 'r-title ' + (r.ok ? 'r-ok' : 'r-fail');
+    titleLine.textContent = (r.title || r.id) + ' — ' + statusText;
+    const varsLine = document.createElement('div');
+    varsLine.className = 'r-vars';
+    varsLine.textContent = 'vars: ' + JSON.stringify(r.vars || {});
+    item.appendChild(titleLine);
+    item.appendChild(varsLine);
+    item.addEventListener('click', () => showNodeResultDialog(r.id));
+    list.appendChild(item);
+
+    lastRunResults[r.id] = r;
+  }
+}
+
+// ── Node response viewer dialog (double-click a node, or click a result row) ─
+
+function closeNodeResultDialog() {
+  const el = document.getElementById('node-result-dialog');
+  if (el) el.remove();
+  document.removeEventListener('keydown', onNodeResultDialogKeydown);
+}
+
+function onNodeResultDialogKeydown(e) {
+  if (e.key === 'Escape') closeNodeResultDialog();
+}
+
+function showNodeResultDialog(nodeId) {
+  const node = currentGraph.nodes.find(n => n.id === nodeId);
+  const result = lastRunResults[nodeId];
+  if (!result) {
+    showToast('Run the flow first to see a response here', 'info');
+    return;
+  }
+  closeNodeResultDialog();
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'node-result-dialog';
+  backdrop.className = 'dialog-backdrop';
+
+  let bodyHtml;
+  let saveButtonHtml = '';
+  let saveInfo = null;
+  if (result.type === 'setvar') {
+    bodyHtml = `<div class="insp-label">Variables set</div><pre class="resp-dialog-body">${escHtml(JSON.stringify(result.vars || {}, null, 2))}</pre>`;
+  } else if (result.error) {
+    bodyHtml = `<div class="insp-label">Error</div><pre class="resp-dialog-body">${escHtml(result.error)}</pre>`;
+  } else {
+    const headerLines = Object.entries(result.response_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+    let bodyDisplay = result.response_body || '';
+    try { bodyDisplay = JSON.stringify(JSON.parse(bodyDisplay), null, 2); } catch (_) {}
+    bodyHtml = `
+      <div class="insp-label">Response Headers</div>
+      <pre class="resp-dialog-headers">${escHtml(headerLines) || '(none)'}</pre>
+      <div class="insp-label">Response Body</div>
+      <pre class="resp-dialog-body">${escHtml(bodyDisplay) || '(empty)'}</pre>
+    `;
+
+    const ctKey = findHeaderKey(result.response_headers, 'Content-Type');
+    const cdKey = findHeaderKey(result.response_headers, 'Content-Disposition');
+    const contentType = ctKey ? result.response_headers[ctKey] : '';
+    const contentDisposition = cdKey ? result.response_headers[cdKey] : '';
+    if (result.response_body_b64 && isDownloadableContentType(contentType, contentDisposition)) {
+      const reqUrl = (node && node.request && node.request.url) || '';
+      const filename = filenameFromResponse(reqUrl, contentType, contentDisposition);
+      saveInfo = { b64: result.response_body_b64, contentType, filename };
+      saveButtonHtml = `<button class="btn-small resp-dialog-save" id="resp-dialog-save-btn" title="Save response body to a file">💾 Save file</button>`;
+    }
+  }
+
+  const statusBadge = result.type === 'request'
+    ? (result.error ? 'Error' : (result.status + ' ' + (result.reason || '')))
+    : 'Set Variable';
+
+  backdrop.innerHTML = `
+    <div class="dialog dialog-auth resp-dialog">
+      <button class="dialog-close" title="Close">&times;</button>
+      <div class="dialog-title">${escHtml((node && node.title) || result.title || nodeId)}</div>
+      <div class="dialog-subtitle ${result.ok ? 'r-ok' : 'r-fail'}">${escHtml(statusBadge)} ${saveButtonHtml}</div>
+      ${bodyHtml}
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) closeNodeResultDialog(); });
+  backdrop.querySelector('.dialog-close').addEventListener('click', closeNodeResultDialog);
+  if (saveInfo) {
+    backdrop.querySelector('#resp-dialog-save-btn').addEventListener('click', () => {
+      saveBase64ToFile(saveInfo.b64, saveInfo.contentType, saveInfo.filename);
+    });
+  }
+  document.addEventListener('keydown', onNodeResultDialogKeydown);
 }
 
 async function runFlow() {
@@ -715,6 +900,7 @@ async function runFlow() {
   btn.disabled = true;
   btn.textContent = 'Running…';
   clearNodeStatusClasses();
+  lastRunResults = {};
 
   const payload = {
     graph: { nodes: currentGraph.nodes, edges: currentGraph.edges },
@@ -736,40 +922,13 @@ async function runFlow() {
       throw new Error(detail);
     }
     const data = await r.json();
-    showResults(data.results || []);
+    await animateRunResults(data.results || []);
   } catch (e) {
     showToast('Run failed: ' + e.message, 'error');
   } finally {
     btn.disabled = false;
     btn.innerHTML = '&#9654; Run';
   }
-}
-
-function showResults(results) {
-  results.forEach(r => {
-    const el = document.getElementById('node-' + r.id);
-    if (el) el.classList.add(r.ok ? 'node-ok' : 'node-fail');
-  });
-
-  const list = document.getElementById('results-list');
-  list.innerHTML = '';
-  results.forEach(r => {
-    const item = document.createElement('div');
-    item.className = 'result-item';
-    const statusText = r.type === 'request'
-      ? (r.error ? 'Error: ' + r.error : (r.status + ' ' + (r.reason || '')))
-      : 'variables set';
-    const titleLine = document.createElement('div');
-    titleLine.className = 'r-title ' + (r.ok ? 'r-ok' : 'r-fail');
-    titleLine.textContent = (r.title || r.id) + ' — ' + statusText;
-    const varsLine = document.createElement('div');
-    varsLine.className = 'r-vars';
-    varsLine.textContent = 'vars: ' + JSON.stringify(r.vars || {});
-    item.appendChild(titleLine);
-    item.appendChild(varsLine);
-    list.appendChild(item);
-  });
-  document.getElementById('results-panel').classList.remove('hidden');
 }
 
 function closeResults() {
