@@ -495,6 +495,7 @@ function renderCanvas() {
       <div class="flow-node-header">
         <span class="flow-node-badge type-${node.type}"></span>
         <span class="flow-node-title"></span>
+        <span class="flow-node-status" id="node-status-${node.id}"></span>
         <button class="flow-node-del" title="Delete node">&times;</button>
       </div>
       <div class="flow-node-body"></div>
@@ -506,11 +507,12 @@ function renderCanvas() {
     refreshNodeCard(node.id);
 
     div.querySelector('.flow-node-header').addEventListener('mousedown', e => {
-      if (e.target.closest('.flow-node-del')) return;
+      if (e.target.closest('.flow-node-del') || e.target.closest('.flow-node-status')) return;
       startDragNode(e, node);
     });
     div.querySelector('.flow-node-body').addEventListener('click', () => selectNode(node.id));
     div.querySelector('.flow-node-del').addEventListener('click', e => { e.stopPropagation(); deleteNode(node.id); });
+    div.querySelector('.flow-node-status').addEventListener('click', e => { e.stopPropagation(); showNodeResultDialog(node.id); });
     div.querySelector('.flow-port-out').addEventListener('mousedown', e => startConnect(e, node.id));
     div.addEventListener('contextmenu', e => { e.preventDefault(); showNodeContextMenu(e, node.id); });
     div.addEventListener('dblclick', e => {
@@ -765,6 +767,10 @@ function renderSetvarInspector(insp, node) {
 
 function clearNodeStatusClasses() {
   document.querySelectorAll('.flow-node').forEach(el => el.classList.remove('node-ok', 'node-fail', 'node-running'));
+  document.querySelectorAll('.flow-node-status').forEach(el => {
+    el.textContent = '';
+    el.className = 'flow-node-status';
+  });
 }
 
 function sleep(ms) {
@@ -778,10 +784,6 @@ function sleep(ms) {
 const RUN_STEP_MS = 450;
 
 async function animateRunResults(results) {
-  const list = document.getElementById('results-list');
-  list.innerHTML = '';
-  document.getElementById('results-panel').classList.remove('hidden');
-
   for (const r of results) {
     const el = document.getElementById('node-' + r.id);
     if (el) {
@@ -794,22 +796,17 @@ async function animateRunResults(results) {
       el.classList.add(r.ok ? 'node-ok' : 'node-fail');
     }
 
-    const item = document.createElement('div');
-    item.className = 'result-item';
-    item.title = 'Click to view details';
-    const statusText = r.type === 'request'
-      ? (r.error ? 'Error: ' + r.error : (r.status + ' ' + (r.reason || '')))
-      : 'variables set';
-    const titleLine = document.createElement('div');
-    titleLine.className = 'r-title ' + (r.ok ? 'r-ok' : 'r-fail');
-    titleLine.textContent = (r.title || r.id) + ' — ' + statusText;
-    const varsLine = document.createElement('div');
-    varsLine.className = 'r-vars';
-    varsLine.textContent = 'vars: ' + JSON.stringify(r.vars || {});
-    item.appendChild(titleLine);
-    item.appendChild(varsLine);
-    item.addEventListener('click', () => showNodeResultDialog(r.id));
-    list.appendChild(item);
+    let tagText, tagClass;
+    if (r.type === 'setvar') { tagText = 'VAR'; tagClass = 'r-tag-var'; }
+    else if (r.error) { tagText = 'ERR'; tagClass = 'r-tag-fail'; }
+    else { tagText = String(r.status); tagClass = r.ok ? 'r-tag-ok' : 'r-tag-fail'; }
+
+    const statusEl = document.getElementById('node-status-' + r.id);
+    if (statusEl) {
+      statusEl.textContent = tagText;
+      statusEl.className = 'flow-node-status ' + tagClass;
+      statusEl.title = 'Click node to view details';
+    }
 
     lastRunResults[r.id] = r;
   }
@@ -929,8 +926,4 @@ async function runFlow() {
     btn.disabled = false;
     btn.innerHTML = '&#9654; Run';
   }
-}
-
-function closeResults() {
-  document.getElementById('results-panel').classList.add('hidden');
 }

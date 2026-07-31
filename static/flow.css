@@ -168,6 +168,23 @@
   white-space: nowrap;
 }
 
+.flow-node-status {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  min-width: 24px;
+  text-align: center;
+  cursor: pointer;
+}
+.flow-node-status:empty { display: none; }
+.flow-node-status.r-tag-ok { background: rgba(64, 190, 110, 0.15); color: var(--green); }
+.flow-node-status.r-tag-fail { background: rgba(240, 80, 80, 0.15); color: var(--red); }
+.flow-node-status.r-tag-var { background: rgba(230, 200, 60, 0.15); color: var(--yellow); }
+
 .flow-node-del {
   background: none;
   border: none;
@@ -292,50 +309,6 @@
   margin-top: 2px;
 }
 
-/* ── Results panel ─────────────────────────────────────────────────────── */
-
-.results-panel {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  width: 380px;
-  max-height: 50vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: 0 4px 16px rgba(0,0,0,0.4);
-  z-index: 100;
-}
-
-.results-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.results-list {
-  overflow-y: auto;
-  padding: 8px 12px;
-}
-
-.result-item {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  cursor: pointer;
-}
-.result-item:last-child { border-bottom: none; }
-.result-item .r-title { font-weight: 600; }
-.result-item .r-ok { color: var(--green); }
-.result-item .r-fail { color: var(--red); }
-.result-item .r-vars { color: var(--text-dim); font-size: 11px; margin-top: 2px; word-break: break-all; }
-
 /* ── Login gate ────────────────────────────────────────────────────────── */
 
 .resp-dialog {
@@ -347,6 +320,8 @@
 .resp-dialog .insp-label:first-of-type { margin-top: 0; }
 .resp-dialog .dialog-subtitle { display: flex; align-items: center; gap: 8px; }
 .resp-dialog-save { margin-left: auto; }
+.r-ok { color: var(--green); }
+.r-fail { color: var(--red); }
 .resp-dialog-headers, .resp-dialog-body {
   background: var(--bg);
   border: 1px solid var(--border);
