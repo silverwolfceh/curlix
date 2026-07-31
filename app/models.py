@@ -79,6 +79,8 @@ class EnvVarsRequest(BaseModel):
 class FlowRunRequest(BaseModel):
     graph: dict
     vars: dict = {}
+    flow_id: Optional[int] = None
+    flow_name: Optional[str] = None
     use_proxy: bool = False
     proxy_url: Optional[str] = None
     proxy_user: Optional[str] = None

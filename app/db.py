@@ -100,7 +100,20 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
 
+        CREATE TABLE IF NOT EXISTS flow_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            flow_id INTEGER NOT NULL,
+            flow_name TEXT,
+            ok INTEGER,
+            results TEXT,
+            started_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (flow_id) REFERENCES flows(id)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_aliases_handle ON user_aliases(handle);
+        CREATE INDEX IF NOT EXISTS idx_flow_runs_flow ON flow_runs(flow_id);
     """)
     conn.commit()
 
@@ -497,6 +510,62 @@ def update_flow(user_id, flow_id, name, graph=None):
 def delete_flow(user_id, flow_id):
     conn = get_db()
     conn.execute("DELETE FROM flows WHERE id=? AND user_id=?", (flow_id, user_id))
+    conn.commit()
+    conn.close()
+
+
+# ── Flow run history (per user, per flow) ────────────────────────────────────
+
+MAX_FLOW_RUNS_PER_FLOW = 20
+
+
+def create_flow_run(user_id, flow_id, flow_name, ok, results):
+    conn = get_db()
+    cur = conn.execute(
+        "INSERT INTO flow_runs (user_id, flow_id, flow_name, ok, results) VALUES (?, ?, ?, ?, ?)",
+        (user_id, flow_id, flow_name, 1 if ok else 0, json.dumps(results)),
+    )
+    run_id = cur.lastrowid
+    # Prune older runs beyond the cap so history doesn't grow unbounded.
+    conn.execute(
+        """DELETE FROM flow_runs WHERE flow_id=? AND user_id=? AND id NOT IN (
+               SELECT id FROM flow_runs WHERE flow_id=? AND user_id=?
+               ORDER BY id DESC LIMIT ?
+           )""",
+        (flow_id, user_id, flow_id, user_id, MAX_FLOW_RUNS_PER_FLOW),
+    )
+    conn.commit()
+    conn.close()
+    return run_id
+
+
+def list_flow_runs(user_id, flow_id):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, flow_id, flow_name, ok, started_at FROM flow_runs WHERE user_id=? AND flow_id=? ORDER BY id DESC",
+        (user_id, flow_id),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_flow_run(user_id, run_id):
+    conn = get_db()
+    row = conn.execute(
+        "SELECT id, flow_id, flow_name, ok, results, started_at FROM flow_runs WHERE user_id=? AND id=?",
+        (user_id, run_id),
+    ).fetchone()
+    conn.close()
+    if not row:
+        return None
+    d = dict(row)
+    d["results"] = json.loads(d["results"]) if d["results"] else []
+    return d
+
+
+def clear_flow_runs(user_id, flow_id):
+    conn = get_db()
+    conn.execute("DELETE FROM flow_runs WHERE user_id=? AND flow_id=?", (user_id, flow_id))
     conn.commit()
     conn.close()
 

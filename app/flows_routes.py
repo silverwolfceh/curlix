@@ -10,10 +10,11 @@ import re
 from typing import Optional
 
 import requests
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from .db import (
     list_flows, get_flow, create_flow, update_flow, delete_flow,
+    create_flow_run, list_flow_runs, get_flow_run, clear_flow_runs,
 )
 from .auth import get_user_id
 from .models import FlowRunRequest
@@ -68,6 +69,30 @@ async def update_flow_api(request: Request, flow_id: int, data: dict):
 async def delete_flow_api(request: Request, flow_id: int):
     await get_user_id(request)
     delete_flow(request.state.user_id, flow_id)
+    return {"ok": True}
+
+
+# ── Run history ───────────────────────────────────────────────────────────
+
+@router.get("/api/flows/{flow_id}/runs")
+async def list_flow_runs_api(request: Request, flow_id: int):
+    await get_user_id(request)
+    return list_flow_runs(request.state.user_id, flow_id)
+
+
+@router.get("/api/flows/{flow_id}/runs/{run_id}")
+async def get_flow_run_api(request: Request, flow_id: int, run_id: int):
+    await get_user_id(request)
+    run = get_flow_run(request.state.user_id, run_id)
+    if not run or run["flow_id"] != flow_id:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+@router.delete("/api/flows/{flow_id}/runs")
+async def clear_flow_runs_api(request: Request, flow_id: int):
+    await get_user_id(request)
+    clear_flow_runs(request.state.user_id, flow_id)
     return {"ok": True}
 
 
@@ -276,10 +301,25 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
     return results
 
 
+def _persist_run(user_id: str, req: FlowRunRequest, results: list):
+    """Save a completed run to history — only for flows that have actually
+    been saved (have a `flow_id`); ad-hoc/unsaved runs aren't persisted.
+    Best-effort: never let a history-write failure fail the run itself.
+    """
+    if not req.flow_id:
+        return
+    ok = all(r.get("ok") for r in results) if results else True
+    try:
+        create_flow_run(user_id, req.flow_id, req.flow_name or "", ok, results)
+    except Exception:
+        pass
+
+
 @router.post("/api/flows/run")
 async def run_flow_api(request: Request, req: FlowRunRequest):
-    await get_user_id(request)
+    user_id = await get_user_id(request)
     results = await asyncio.to_thread(_run_flow_sync, req)
+    _persist_run(user_id, req, results)
     return {"results": results}
 
 
@@ -298,7 +338,7 @@ async def run_flow_ws(websocket: WebSocket):
     # `get_user_id` only touches `.cookies`/`.headers`/`.state`, all of which
     # WebSocket shares with Request (both extend Starlette's HTTPConnection).
     try:
-        await get_user_id(websocket)
+        user_id = await get_user_id(websocket)
     except Exception:
         await websocket.send_json({"event": "error", "detail": "Login required"})
         await websocket.close(code=1008)
@@ -316,13 +356,14 @@ async def run_flow_ws(websocket: WebSocket):
 
     loop = asyncio.get_event_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    run_results: list = []
 
     def on_event(evt):
         loop.call_soon_threadsafe(queue.put_nowait, evt)
 
     async def run_and_signal():
         try:
-            await asyncio.to_thread(_run_flow_sync, req, on_event)
+            run_results.extend(await asyncio.to_thread(_run_flow_sync, req, on_event))
         except Exception as e:
             on_event({"event": "error", "detail": str(e)})
         finally:
@@ -334,6 +375,7 @@ async def run_flow_ws(websocket: WebSocket):
             evt = await queue.get()
             await websocket.send_json(evt)
             if evt.get("event") in ("done", "error"):
+                _persist_run(user_id, req, run_results)
                 break
     except WebSocketDisconnect:
         pass

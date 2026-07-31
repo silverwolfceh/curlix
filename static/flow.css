@@ -336,6 +336,46 @@
   margin: 0;
 }
 
+.history-dialog {
+  width: 420px;
+  max-width: 90vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+.history-list {
+  overflow-y: auto;
+  max-height: 55vh;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-size: 12px;
+}
+.history-item:hover { border-color: var(--accent); }
+.history-badge {
+  font-weight: 600;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.history-badge.r-ok { background: rgba(64, 190, 110, 0.15); }
+.history-badge.r-fail { background: rgba(240, 80, 80, 0.15); }
+.history-when { color: var(--text-dim); }
+.history-clear-btn { margin-top: 10px; align-self: flex-start; }
+
+
 .login-gate {
   position: absolute;
   inset: 0;

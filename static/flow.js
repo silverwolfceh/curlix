@@ -904,6 +904,89 @@ function showNodeResultDialog(nodeId) {
   document.addEventListener('keydown', onNodeResultDialogKeydown);
 }
 
+// ── Run history dialog (per-flow, persisted server-side) ────────────────────
+
+function closeRunHistoryDialog() {
+  const el = document.getElementById('run-history-dialog');
+  if (el) el.remove();
+  document.removeEventListener('keydown', onRunHistoryDialogKeydown);
+}
+
+function onRunHistoryDialogKeydown(e) {
+  if (e.key === 'Escape') closeRunHistoryDialog();
+}
+
+function formatServerTimestamp(s) {
+  if (!s) return '';
+  // SQLite `datetime('now')` returns "YYYY-MM-DD HH:MM:SS" in UTC.
+  const iso = s.includes('T') ? s : s.replace(' ', 'T') + 'Z';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? s : d.toLocaleString();
+}
+
+async function showRunHistoryDialog() {
+  if (!currentFlowId) {
+    showToast('Save the flow first to keep run history', 'info');
+    return;
+  }
+  const r = await apiFetch('/api/flows/' + currentFlowId + '/runs');
+  if (!r.ok) { showToast('Failed to load run history', 'error'); return; }
+  const runs = await r.json();
+
+  closeRunHistoryDialog();
+  closeNodeResultDialog();
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'run-history-dialog';
+  backdrop.className = 'dialog-backdrop';
+
+  const rows = runs.length
+    ? runs.map(run => `
+        <div class="history-item" data-run-id="${run.id}" title="Click to load this run onto the canvas">
+          <span class="history-badge ${run.ok ? 'r-ok' : 'r-fail'}">${run.ok ? 'OK' : 'FAIL'}</span>
+          <span class="history-when">${escHtml(formatServerTimestamp(run.started_at))}</span>
+        </div>
+      `).join('')
+    : '<div class="inspector-empty">No runs yet — click Run to execute this flow.</div>';
+
+  backdrop.innerHTML = `
+    <div class="dialog dialog-auth history-dialog">
+      <button class="dialog-close" title="Close">&times;</button>
+      <div class="dialog-title">Run History — ${escHtml(currentFlowName)}</div>
+      <div class="history-list">${rows}</div>
+      ${runs.length ? '<button class="btn-small history-clear-btn">Clear history</button>' : ''}
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) closeRunHistoryDialog(); });
+  backdrop.querySelector('.dialog-close').addEventListener('click', closeRunHistoryDialog);
+  backdrop.querySelectorAll('.history-item').forEach(el => {
+    el.addEventListener('click', () => loadRunIntoCanvas(Number(el.dataset.runId)));
+  });
+  const clearBtn = backdrop.querySelector('.history-clear-btn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', async () => {
+      if (!window.confirm('Delete all run history for this flow?')) return;
+      await apiFetch('/api/flows/' + currentFlowId + '/runs', { method: 'DELETE' });
+      closeRunHistoryDialog();
+      showToast('Run history cleared', 'info');
+    });
+  }
+  document.addEventListener('keydown', onRunHistoryDialogKeydown);
+}
+
+async function loadRunIntoCanvas(runId) {
+  const r = await apiFetch('/api/flows/' + currentFlowId + '/runs/' + runId);
+  if (!r.ok) { showToast('Failed to load run', 'error'); return; }
+  const run = await r.json();
+  closeRunHistoryDialog();
+  clearNodeStatusClasses();
+  lastRunResults = {};
+  (run.results || []).forEach(applyNodeResult);
+  showToast('Loaded run from ' + formatServerTimestamp(run.started_at), 'info');
+}
+
 async function runFlow() {
   if (!loggedIn) return;
   const btn = document.getElementById('run-btn');
@@ -915,6 +998,8 @@ async function runFlow() {
   const payload = {
     graph: { nodes: currentGraph.nodes, edges: currentGraph.edges },
     vars: {},
+    flow_id: currentFlowId,
+    flow_name: currentFlowName,
     use_proxy: document.getElementById('opt-proxy').checked,
     proxy_url: _settings.proxy_url || '',
     proxy_user: _settings.proxy_user || '',
