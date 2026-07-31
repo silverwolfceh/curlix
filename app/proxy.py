@@ -30,9 +30,14 @@ def build_proxy_url(base: str, user: Optional[str], pwd: Optional[str]) -> str:
     return base
 
 
-@router.post("/api/proxy")
-async def proxy(req: ProxyRequest):
-    session = requests.session()
+def configure_session(session: requests.Session, req) -> None:
+    """Apply proxy/auth settings (NTLM/Kerberos/explicit proxy) onto a session.
+
+    `req` is any object with the same fields as ProxyRequest (use_ntlm,
+    ntlm_user, ntlm_pass, use_kerberos, use_proxy, proxy_url, proxy_user,
+    proxy_pass). Shared by /api/proxy and the flow runner so behavior matches
+    generated.py exactly.
+    """
     session.verify = False
     if req.use_ntlm:
         session.auth = HttpNtlmAuth(req.ntlm_user, req.ntlm_pass)
@@ -47,27 +52,36 @@ async def proxy(req: ProxyRequest):
         purl = build_proxy_url(req.proxy_url, req.proxy_user, req.proxy_pass)
         session.proxies = {"http": purl, "https": purl}
 
-    try:
-        if req.body_b64:
-            try:
-                data = base64.b64decode(req.body_b64)
-            except Exception as e:
-                raise HTTPException(status_code=400, detail="Invalid body_b64: " + str(e))
-        elif req.body:
-            data = req.body.encode()
-        else:
-            data = None
 
-        resp = await asyncio.to_thread(
-            session.request,
-            method=req.method.upper(),
-            url=req.url,
-            headers=req.headers or {},
-            cookies=req.cookies or {},
+def send_via_session(session: requests.Session, method: str, url: str,
+                      headers: Optional[dict] = None, cookies: Optional[dict] = None,
+                      body: Optional[str] = None, body_b64: Optional[str] = None,
+                      timeout: int = 30) -> dict:
+    """Send one HTTP request through an already-configured session.
+
+    Shared core used by /api/proxy and the flow runner so cookie/session
+    handling and error behavior stay identical.
+    """
+    if body_b64:
+        try:
+            data = base64.b64decode(body_b64)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail="Invalid body_b64: " + str(e))
+    elif body:
+        data = body.encode()
+    else:
+        data = None
+
+    try:
+        resp = session.request(
+            method=method.upper(),
+            url=url,
+            headers=headers or {},
+            cookies=cookies or {},
             data=data,
             allow_redirects=True,
-            timeout=30,
-            verify=False
+            timeout=timeout,
+            verify=False,
         )
     except requests.exceptions.RequestException as e:
         logger.error("proxy FAIL: %s", e)
@@ -78,4 +92,19 @@ async def proxy(req: ProxyRequest):
         "reason": resp.reason,
         "headers": dict(resp.headers),
         "body": resp.text,
+        # Raw bytes (base64) alongside the decoded text so the frontend can
+        # save exact binary content (images, PDFs, zips, ...) to a file
+        # without relying on requests' guessed text encoding.
+        "body_b64": base64.b64encode(resp.content).decode("ascii"),
     }
+
+
+@router.post("/api/proxy")
+async def proxy(req: ProxyRequest):
+    session = requests.session()
+    configure_session(session, req)
+    return await asyncio.to_thread(
+        send_via_session,
+        session, req.method, req.url,
+        req.headers, req.cookies, req.body, req.body_b64,
+    )

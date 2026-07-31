@@ -987,6 +987,7 @@ function createTabPanel(id) {
       <div class="response-meta">
         <span id="status-badge-${id}" class="badge"></span>
         <span id="response-time-${id}" class="muted"></span>
+        <button id="save-file-btn-${id}" class="btn-small hidden" onclick="saveResponseToFile('${id}')" title="Save response body to a file">💾 Save file</button>
       </div>
       <details class="resp-headers-details">
         <summary>Response Headers</summary>
@@ -1288,6 +1289,56 @@ function findHeaderKey(headers, name) {
   return Object.keys(headers).find(k => k.toLowerCase() === lower);
 }
 
+// Decide whether a response looks like a downloadable file rather than
+// plain text/JSON/HTML meant to be read inline.
+function isDownloadableContentType(contentType, contentDisposition) {
+  if (contentDisposition && /attachment/i.test(contentDisposition)) return true;
+  if (!contentType) return false;
+  const ct = contentType.toLowerCase().split(';')[0].trim();
+  const textyExceptions = ['application/json', 'application/xml', 'application/javascript', 'application/x-www-form-urlencoded'];
+  if (textyExceptions.includes(ct)) return false;
+  if (ct.startsWith('text/')) return false;
+  return ct.startsWith('application/') || ct.startsWith('image/') || ct.startsWith('audio/') ||
+         ct.startsWith('video/') || ct.startsWith('font/');
+}
+
+// Best-effort filename: Content-Disposition > URL path segment > generic name.
+function filenameFromResponse(url, contentType, contentDisposition) {
+  if (contentDisposition) {
+    const m = /filename\*?=(?:UTF-8'')?"?([^;"]+)"?/i.exec(contentDisposition);
+    if (m && m[1]) return decodeURIComponent(m[1].trim());
+  }
+  try {
+    const path = new URL(url).pathname;
+    const last = path.split('/').filter(Boolean).pop();
+    if (last && last.includes('.')) return last;
+  } catch (_) {}
+  const extMap = {
+    'application/pdf': '.pdf', 'application/zip': '.zip', 'application/octet-stream': '.bin',
+    'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+    'image/svg+xml': '.svg', 'audio/mpeg': '.mp3', 'video/mp4': '.mp4',
+  };
+  const ct = (contentType || '').toLowerCase().split(';')[0].trim();
+  return 'download' + (extMap[ct] || '');
+}
+
+function saveResponseToFile(id) {
+  const btn = document.getElementById('save-file-btn-' + id);
+  const b64 = btn.dataset.b64;
+  if (!b64) return;
+  const bytes = atob(b64);
+  const arr = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+  const blob = new Blob([arr], { type: btn.dataset.contentType || 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = btn.dataset.filename || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
+}
+
 function generatePython(id) {
   const method = (document.getElementById('method-' + id).value || 'GET').toUpperCase();
   const rawUrl = document.getElementById('url-' + id).value.trim();
@@ -1418,6 +1469,10 @@ async function sendRequest(id) {
   const panel = document.getElementById('response-panel-' + id);
   panel.classList.add('hidden');
 
+  const saveBtn = document.getElementById('save-file-btn-' + id);
+  saveBtn.classList.add('hidden');
+  delete saveBtn.dataset.b64;
+
   const useProxy    = document.getElementById('opt-proxy-' + id).checked;
   const useNtlm     = document.getElementById('opt-ntlm-' + id).checked;
   const useKerberos = document.getElementById('opt-kerberos-' + id).checked;
@@ -1501,6 +1556,17 @@ async function sendRequest(id) {
     let display = data.body;
     try { display = JSON.stringify(JSON.parse(data.body), null, 2); } catch (_) {}
     document.getElementById('response-body-' + id).textContent = display;
+
+    const ctKeyResp = findHeaderKey(data.headers, 'Content-Type');
+    const cdKeyResp = findHeaderKey(data.headers, 'Content-Disposition');
+    const contentType = ctKeyResp ? data.headers[ctKeyResp] : '';
+    const contentDisposition = cdKeyResp ? data.headers[cdKeyResp] : '';
+    if (data.body_b64 && isDownloadableContentType(contentType, contentDisposition)) {
+      saveBtn.dataset.b64 = data.body_b64;
+      saveBtn.dataset.contentType = contentType;
+      saveBtn.dataset.filename = filenameFromResponse(url, contentType, contentDisposition);
+      saveBtn.classList.remove('hidden');
+    }
 
     panel.classList.remove('hidden');
   } catch (err) {
@@ -1731,6 +1797,7 @@ async function renderHistory() {
       <span class="saved-item-method">${item.method}</span>
       <span class="saved-item-name" title="${escAttr(item.url)}">${escAttr(item.url)}</span>
       <span class="hist-status ${statusClass}">${statusText}</span>
+      <button class="saved-item-flow" title="Add to a flow" onclick="doAddHistoryToFlow(${item.id}, event)">&#8594;&#9881;</button>
     `;
     const entry = {
       method: item.method,
@@ -1742,6 +1809,31 @@ async function renderHistory() {
     row.addEventListener('click', () => addRequestTab(entry));
     el.appendChild(row);
   });
+}
+
+function doAddHistoryToFlow(id, e) {
+  e.stopPropagation();
+  fetchHistory().then(list => {
+    const item = list.find(r => r.id === id);
+    if (!item) return;
+    addRequestToFlow({
+      name: item.url,
+      method: item.method,
+      url: item.url,
+      headers: typeof item.request_headers === 'string' ? JSON.parse(item.request_headers) : (item.request_headers || {}),
+      cookies: typeof item.request_cookies === 'string' ? JSON.parse(item.request_cookies) : (item.request_cookies || {}),
+      body: item.request_body || '',
+    });
+  });
+}
+
+// ── Add request to a flow (staged for /flow to drain) ───────────────────────
+function addRequestToFlow(req) {
+  let staged = [];
+  try { staged = JSON.parse(localStorage.getItem('curlix:flow-staging') || '[]'); } catch (e) { staged = []; }
+  staged.push(req);
+  localStorage.setItem('curlix:flow-staging', JSON.stringify(staged));
+  showToast('Added to Flows — open Flows to arrange it', 'success');
 }
 
 async function clearHistory() {
@@ -1795,6 +1887,7 @@ async function renderSidebar() {
     row.innerHTML = `
       <span class="saved-item-method">${item.method}</span>
       <span class="saved-item-name" title="${escAttr(item.url)}">${escAttr(item.name)}</span>
+      <button class="saved-item-flow" title="Add to a flow" onclick="doAddSavedToFlow(${item.id}, event)">&#8594;&#9881;</button>
       <button class="saved-item-del" title="Delete" onclick="doDeleteSavedRequest(${item.id}, event)">×</button>
     `;
     const req = {
@@ -1807,6 +1900,22 @@ async function renderSidebar() {
     };
     row.addEventListener('click', () => addRequestTab(req));
     el.appendChild(row);
+  });
+}
+
+function doAddSavedToFlow(id, e) {
+  e.stopPropagation();
+  fetchSavedRequests().then(list => {
+    const item = list.find(r => r.id === id);
+    if (!item) return;
+    addRequestToFlow({
+      name: item.name,
+      method: item.method,
+      url: item.url,
+      headers: typeof item.headers === 'string' ? JSON.parse(item.headers) : (item.headers || {}),
+      cookies: typeof item.cookies === 'string' ? JSON.parse(item.cookies) : (item.cookies || {}),
+      body: item.body || '',
+    });
   });
 }
 

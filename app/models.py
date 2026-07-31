@@ -74,3 +74,16 @@ class AdminUserUpdateRequest(BaseModel):
 
 class EnvVarsRequest(BaseModel):
     vars: list
+
+
+class FlowRunRequest(BaseModel):
+    graph: dict
+    vars: dict = {}
+    use_proxy: bool = False
+    proxy_url: Optional[str] = None
+    proxy_user: Optional[str] = None
+    proxy_pass: Optional[str] = None
+    use_ntlm: bool = False
+    ntlm_user: Optional[str] = None
+    ntlm_pass: Optional[str] = None
+    use_kerberos: bool = False

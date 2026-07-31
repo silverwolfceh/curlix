@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Curlix - Flows</title>
+  <link rel="icon" type="image/png" href="favicon.png?v=2" />
+  <link rel="stylesheet" href="style.css?v=23" />
+  <link rel="stylesheet" href="flow.css?v=2" />
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <a href="/" class="btn-small" title="Back to Curlix">&#8592; Curlix</a>
+      <span class="logo">Flows</span>
+    </div>
+    <div class="header-actions">
+      <select id="flow-select" class="flow-select" title="Select flow" onchange="onFlowSelectChange()"></select>
+      <button class="btn-small" onclick="newFlow()" title="New flow">+ New</button>
+      <button class="btn-small" onclick="renameFlow()" title="Rename flow">Rename</button>
+      <button class="btn-small" onclick="deleteFlowConfirm()" title="Delete flow">Delete</button>
+      <button class="btn-primary" onclick="saveFlow()" title="Save flow">Save</button>
+      <button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()" title="Toggle light/dark theme">🌙</button>
+    </div>
+  </header>
+
+  <div class="flow-toolbar">
+    <button class="btn-small" onclick="addNode('request')">+ Request node</button>
+    <button class="btn-small" onclick="addNode('setvar')">+ Set Variable node</button>
+    <span class="flow-toolbar-sep"></span>
+    <label class="flow-opt"><input type="checkbox" id="opt-proxy" /> Use proxy</label>
+    <label class="flow-opt"><input type="checkbox" id="opt-ntlm" /> NTLM</label>
+    <label class="flow-opt"><input type="checkbox" id="opt-kerberos" /> Kerberos</label>
+    <span class="flow-toolbar-sep"></span>
+    <span class="flow-hint">Drag nodes to move. Drag from a node's right dot to another node's left dot to connect. Click a connection's × to remove it.</span>
+    <button class="btn-primary flow-run-btn" id="run-btn" onclick="runFlow()">&#9654; Run</button>
+  </div>
+
+  <div class="flow-body">
+    <div class="flow-canvas-wrap" id="canvas-wrap">
+      <svg id="edges-svg" class="flow-edges-svg"></svg>
+      <div id="canvas" class="flow-canvas"></div>
+      <div id="login-gate" class="login-gate hidden">
+        <div class="login-gate-box">
+          <p>Log in from the main app to create and run flows.</p>
+          <a class="btn-primary" href="/">Go to Curlix</a>
+        </div>
+      </div>
+    </div>
+    <aside id="inspector" class="inspector">
+      <div class="inspector-empty">Select a node to edit it.</div>
+    </aside>
+  </div>
+
+  <div id="results-panel" class="results-panel hidden">
+    <div class="results-header">
+      <span>Run results</span>
+      <button class="btn-small" onclick="closeResults()">Close</button>
+    </div>
+    <div id="results-list" class="results-list"></div>
+  </div>
+
+  <script src="flow.js?v=2"></script>
+</body>
+</html>

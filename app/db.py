@@ -90,6 +90,16 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
 
+        CREATE TABLE IF NOT EXISTS flows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            name TEXT,
+            graph TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_aliases_handle ON user_aliases(handle);
     """)
     conn.commit()
@@ -196,6 +206,7 @@ def delete_user(user_id):
     conn.execute("DELETE FROM saved_requests WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM history WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM collections WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM flows WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM user_aliases WHERE user_id = ?", (user_id,))
     conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
@@ -431,6 +442,61 @@ def update_collection(user_id, c_id, name, request_ids=None):
 def delete_collection(user_id, c_id):
     conn = get_db()
     conn.execute("DELETE FROM collections WHERE id=? AND user_id=?", (c_id, user_id))
+    conn.commit()
+    conn.close()
+
+
+# ── Flows (per user) ──────────────────────────────────────────────────────────
+
+def list_flows(user_id):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, name, graph, created_at, updated_at FROM flows WHERE user_id = ? ORDER BY updated_at DESC",
+        (user_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_flow(user_id, flow_id):
+    conn = get_db()
+    row = conn.execute(
+        "SELECT id, name, graph, created_at, updated_at FROM flows WHERE id = ? AND user_id = ?",
+        (flow_id, user_id),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def create_flow(user_id, name, graph=None):
+    if graph and not isinstance(graph, str):
+        graph = json.dumps(graph)
+    conn = get_db()
+    cur = conn.execute(
+        "INSERT INTO flows (user_id, name, graph) VALUES (?, ?, ?)",
+        (user_id, name, graph or '{"nodes":[],"edges":[]}'),
+    )
+    conn.commit()
+    fid = cur.lastrowid
+    conn.close()
+    return fid
+
+
+def update_flow(user_id, flow_id, name, graph=None):
+    if graph and not isinstance(graph, str):
+        graph = json.dumps(graph)
+    conn = get_db()
+    conn.execute(
+        "UPDATE flows SET name=?, graph=?, updated_at=datetime('now') WHERE id=? AND user_id=?",
+        (name, graph or '{"nodes":[],"edges":[]}', flow_id, user_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def delete_flow(user_id, flow_id):
+    conn = get_db()
+    conn.execute("DELETE FROM flows WHERE id=? AND user_id=?", (flow_id, user_id))
     conn.commit()
     conn.close()
 

@@ -20,6 +20,7 @@ from app.history import router as history_router
 from app.env_vars import router as env_vars_router
 from app.collections_routes import router as collections_router
 from app.users import router as users_router
+from app.flows_routes import router as flows_router
 
 for r in (
     auth_router,
@@ -32,6 +33,7 @@ for r in (
     env_vars_router,
     collections_router,
     users_router,
+    flows_router,
 ):
     app.include_router(r)
 
@@ -47,6 +49,12 @@ _NO_CACHE = {
 @app.get("/admin")
 async def admin_redirect():
     html = open("static/admin.html", encoding="utf-8").read()
+    return HTMLResponse(html, headers=_NO_CACHE)
+
+
+@app.get("/flow")
+async def flow_page():
+    html = open("static/flow.html", encoding="utf-8").read()
     return HTMLResponse(html, headers=_NO_CACHE)
 
 
