@@ -31,6 +31,7 @@ class AIFillRequest(BaseModel):
     proxy_url: Optional[str] = None
     proxy_user: Optional[str] = None
     proxy_pass: Optional[str] = None
+    api_version: str = None
 
 
 class LoginRequest(BaseModel):

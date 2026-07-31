@@ -119,6 +119,10 @@
         <input id="ai-model" type="text" placeholder="gpt-4o-mini" />
       </div>
       <div class="form-group">
+        <label>API Version</label>
+        <input id="ai-version" type="text" placeholder="2025-01-01-preview" />
+      </div>
+      <div class="form-group">
         <label>Call AI API</label>
         <select id="ai-call" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:14px;max-width:400px">
           <option value="responses">Responses (/responses)</option>
@@ -324,6 +328,7 @@
         document.getElementById('ai-key').value = s.ai_key || s['ai-key'] || '';
         document.getElementById('ai-model').value = s.ai_model || s['ai-model'] || 'gpt-4o-mini';
         document.getElementById('ai-call').value = s.ai_call || s['ai-call'] || 'responses';
+        document.getElementById('ai-version').value = s.ai_version || s['ai-version'] || '';
         document.getElementById('ai-style').value = s.ai_response_style || s['ai-response-style'] || 'strict_json';
       } catch {}
     }
@@ -334,6 +339,7 @@
         ai_key: document.getElementById('ai-key').value,
         ai_model: document.getElementById('ai-model').value,
         ai_call: document.getElementById('ai-call').value,
+        ai_version: document.getElementById('ai-version').value,
         ai_response_style: document.getElementById('ai-style').value,
       };
       // Only send admin credential fields when non-empty — backend treats

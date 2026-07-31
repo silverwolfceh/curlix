@@ -31,6 +31,7 @@ async def get_settings_api(request: Request):
         "proxy_url": settings.get("proxy_url") or "",
         "proxy_user": settings.get("proxy_user") or "",
         "proxy_pass": settings.get("proxy_pass") or "",
+        "api_version": settings.get("ai_version") or settings.get("ai-version") or "",
     }
 
 

@@ -69,6 +69,8 @@ def _ai_fill_call(req: AIFillRequest) -> str:
 
     if call_ai in ("completion", "completions", "chat", "chat_completions"):
         url = f"{base}/chat/completions"
+        if req.api_version:
+            url += f"?api-version={req.api_version}"
         payload = {
             "model": req.model,
             "messages": [
@@ -78,6 +80,8 @@ def _ai_fill_call(req: AIFillRequest) -> str:
         }
     else:
         url = f"{base}/responses"
+        if req.api_version:
+            url += f"?api-version={req.api_version}"
         payload = {
             "model": req.model,
             "instructions": f"{SYSTEM_PROMPT}\n\n{style_note}",
@@ -136,6 +140,8 @@ def _apply_server_fallback(req: AIFillRequest) -> None:
         req.proxy_url = s.get("proxy_url") or None
         req.proxy_user = s.get("proxy_user") or None
         req.proxy_pass = s.get("proxy_pass") or None
+    if not req.api_version:
+        req.api_version = s.get("ai_version") or s.get("ai-version") or None
 
 
 def _extract_content(data: dict) -> str:

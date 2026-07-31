@@ -67,6 +67,7 @@ async def proxy(req: ProxyRequest):
             data=data,
             allow_redirects=True,
             timeout=30,
+            verify=False
         )
     except requests.exceptions.RequestException as e:
         logger.error("proxy FAIL: %s", e)
