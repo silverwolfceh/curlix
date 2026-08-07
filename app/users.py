@@ -2,6 +2,7 @@
 (/api/import-localstorage — account session required; settings write admin-only).
 """
 import json
+import logging
 import hashlib
 
 from fastapi import APIRouter, Request, HTTPException
@@ -12,6 +13,8 @@ from .db import (
 )
 from .auth import get_user_id, get_admin_from_request, hash_password
 from .models import UserCreateRequest, UserUpdateRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

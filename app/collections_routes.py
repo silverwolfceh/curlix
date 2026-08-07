@@ -1,10 +1,13 @@
 """Collections router: CRUD /api/collections."""
+import logging
 from fastapi import APIRouter, Request
 
 from .db import (
     list_collections, create_collection, update_collection, delete_collection,
 )
 from .auth import get_user_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

@@ -6,6 +6,7 @@ automatically to later requests, matching normal browser/session semantics.
 Variable substitution reuses the same {{VAR}} token convention as the main app.
 """
 import asyncio
+import logging
 import re
 from typing import Optional
 
@@ -18,6 +19,8 @@ from .db import (
 )
 from .auth import get_user_id
 from .models import FlowRunRequest
+
+logger = logging.getLogger(__name__)
 from .proxy import configure_session, send_via_session
 
 router = APIRouter()
@@ -70,6 +73,35 @@ async def delete_flow_api(request: Request, flow_id: int):
     await get_user_id(request)
     delete_flow(request.state.user_id, flow_id)
     return {"ok": True}
+
+
+# ── Export / Import ─────────────────────────────────────────────────────────
+
+@router.get("/api/flows/export/{flow_id}")
+async def export_flow_api(request: Request, flow_id: int):
+    await get_user_id(request)
+    flow = get_flow(request.state.user_id, flow_id)
+    if not flow:
+        raise HTTPException(status_code=404, detail="Flow not found")
+    return {
+        "flow_id": flow["id"],
+        "name": flow["name"],
+        "graph": flow["graph"],
+        "exported_at": flow["updated_at"],
+    }
+
+
+@router.post("/api/flows/import")
+async def import_flows_api(request: Request):
+    await get_user_id(request)
+    data = await request.json()
+    imported = []
+    for item in data.get("flows", []):
+        name = item.get("name", "Imported")
+        graph = item.get("graph", {"nodes": [], "edges": []})
+        fid = create_flow(request.state.user_id, name, graph)
+        imported.append({"id": fid, "name": name})
+    return {"ok": True, "imported": imported}
 
 
 # ── Run history ───────────────────────────────────────────────────────────
@@ -226,7 +258,9 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
     nodes = {n["id"]: n for n in req.graph.get("nodes", [])}
     order = topo_sort(req.graph.get("nodes", []), req.graph.get("edges", []))
 
-    variables = dict(req.vars or {})
+    # Merge env vars into variables — flow-level extract/setvar vars take precedence
+    variables = dict(req.env_vars or {})
+    variables.update(dict(req.vars or {}))
     session = requests.Session()
     configure_session(session, req)
 

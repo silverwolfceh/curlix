@@ -5,10 +5,13 @@ subset — AI config + boolean key-present flag + proxy config, never the key
 value itself — so the homepage can render the AI hint without exposing the
 admin-configured key.
 """
+import logging
 from fastapi import APIRouter, Request, HTTPException
 
 from .db import get_settings, save_settings
 from .auth import get_admin_from_request, hash_password, get_active_tokens
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

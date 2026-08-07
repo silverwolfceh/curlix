@@ -19,6 +19,9 @@
       <button class="btn-small" onclick="newFlow()" title="New flow">+ New</button>
       <button class="btn-small" onclick="renameFlow()" title="Rename flow">Rename</button>
       <button class="btn-small" onclick="deleteFlowConfirm()" title="Delete flow">Delete</button>
+      <span class="flow-toolbar-sep"></span>
+      <button class="btn-small" onclick="exportFlow()" title="Export this flow as JSON">📤 Export</button>
+      <button class="btn-small" onclick="importFlows()" title="Import flows from JSON file">📥 Import</button>
       <button class="btn-small" onclick="showRunHistoryDialog()" title="Past runs of this flow">History</button>
       <button class="btn-primary" onclick="saveFlow()" title="Save flow">Save</button>
       <button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()" title="Toggle light/dark theme">🌙</button>
@@ -53,6 +56,6 @@
     </aside>
   </div>
 
-  <script src="flow.js?v=9"></script>
+  <script src="flow.js?v=12"></script>
 </body>
 </html>

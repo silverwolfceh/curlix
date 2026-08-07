@@ -32,6 +32,92 @@ function showToast(msg, type) {
   setTimeout(() => toast.remove(), 3000);
 }
 
+// ── Env vars reader (reads same localStorage key as main app page) ──────────
+
+function getEnvVarsMap() {
+  try {
+    const env = JSON.parse(localStorage.getItem('curlix:env') || '[]');
+    const map = {};
+    env.forEach(e => { if (e.k) map[e.k] = e.v || ''; });
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+// ── Encrypted env vars decrypt (same AES-GCM scheme as main app) ────────────
+
+async function bufToB64(buf) {
+  const b = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s);
+}
+
+async function b64ToBuf(b64) {
+  const s = atob(b64);
+  const u8 = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+  return u8;
+}
+
+let _flowEnvKey = null;
+
+async function loadFlowEnvKey() {
+  if (_flowEnvKey) return _flowEnvKey;
+  let b64 = sessionStorage.getItem('curlix:env-key') || localStorage.getItem('curlix:env-key');
+  if (!b64) return null;
+  try {
+    _flowEnvKey = await crypto.subtle.importKey('raw', await b64ToBuf(b64), { name: 'AES-GCM' }, false, ['decrypt']);
+    return _flowEnvKey;
+  } catch {
+    return null;
+  }
+}
+
+async function decryptStr(key, ivB64, valueB64) {
+  const iv = await b64ToBuf(ivB64);
+  const val = await b64ToBuf(valueB64);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, val);
+  return new TextDecoder().decode(pt);
+}
+
+let _flowEnvVars = null;
+
+async function fetchServerEnvVars() {
+  if (!loggedIn) return getEnvVarsMap();
+  const key = await loadFlowEnvKey();
+  if (!key) return getEnvVarsMap();
+  try {
+    const r = await apiFetch('/api/env-vars');
+    if (!r.ok) return getEnvVarsMap();
+    const data = await r.json();
+    const map = { ...getEnvVarsMap() };
+    for (const e of data) {
+      try {
+        if (e.iv && e.value) {
+          map[e.key] = await decryptStr(key, e.iv, e.value);
+        } else if (e.value) {
+          map[e.key] = e.value;
+        }
+      } catch (err) {
+        console.error('[flow] env decrypt failed for', e.key, err);
+      }
+    }
+    _flowEnvVars = map;
+    return map;
+  } catch (err) {
+    console.error('[flow] env fetch failed:', err);
+    return getEnvVarsMap();
+  }
+}
+
+let _envVarsPromise = null;
+function getEnvVarsMapAsync() {
+  if (!_envVarsPromise) _envVarsPromise = fetchServerEnvVars();
+  return _envVarsPromise;
+}
+
 // Case-insensitive header key lookup (mirrors static/app.js).
 function findHeaderKey(headers, name) {
   const lower = name.toLowerCase();
@@ -998,6 +1084,7 @@ async function runFlow() {
   const payload = {
     graph: { nodes: currentGraph.nodes, edges: currentGraph.edges },
     vars: {},
+    env_vars: await getEnvVarsMapAsync(),
     flow_id: currentFlowId,
     flow_name: currentFlowName,
     use_proxy: document.getElementById('opt-proxy').checked,
@@ -1082,4 +1169,60 @@ async function runFlowFallback(payload) {
   }
   const data = await r.json();
   await animateRunResults(data.results || []);
+}
+
+// ── Export / Import ────────────────────────────────────────────────────────
+
+function exportFlow() {
+  if (!currentFlowId) {
+    showToast('Save the flow first to export it', 'error');
+    return;
+  }
+  apiFetch('/api/flows/export/' + currentFlowId)
+    .then(r => r.json())
+    .then(data => {
+      const json = JSON.stringify(data, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (data.name || 'flow').replace(/[^a-zA-Z0-9_-]/g, '_') + '.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('Flow exported', 'success');
+    })
+    .catch(e => showToast('Export failed: ' + e.message, 'error'));
+}
+
+function importFlows() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json';
+  input.onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      // Single flow object {flow_id, name, graph} → wrap in array
+      if (data.name && data.graph) {
+        data = { flows: [data] };
+      }
+      if (!data.flows || !Array.isArray(data.flows)) {
+        showToast('Invalid flow file format', 'error');
+        return;
+      }
+      const r = await apiFetch('/api/flows/import', { method: 'POST', body: JSON.stringify(data) });
+      if (!r.ok) { showToast('Import failed', 'error'); return; }
+      const result = await r.json();
+      await loadFlowsList();
+      if (result.imported && result.imported.length) {
+        document.getElementById('flow-select').value = String(result.imported[0].id);
+        await loadFlow(result.imported[0].id);
+      }
+      showToast('Imported ' + result.imported.length + ' flow(s)', 'success');
+    } catch (err) {
+      showToast('Import failed: ' + err.message, 'error');
+    }
+  };
+  input.click();
 }

@@ -486,6 +486,17 @@ textarea {
   transition: background 0.15s;
 }
 
+#flows-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+}
+
+#flows-btn svg {
+  color: #fff;
+}
+
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -624,6 +635,37 @@ textarea {
   overflow-y: auto;
   background: var(--bg);
   user-select: text;
+}
+
+.response-body-wrap {
+  position: relative;
+}
+
+.copy-response-icon-btn {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+
+.response-body-wrap:hover .copy-response-icon-btn {
+  opacity: 1;
+}
+
+.copy-response-icon-btn:hover {
+  color: var(--accent);
+  background: var(--hover);
 }
 
 /* Settings page */

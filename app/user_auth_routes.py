@@ -5,6 +5,7 @@ is returned at login/register so the client can derive the AES-GCM key from the
 password (server never sees plaintext env values).
 """
 import base64
+import logging
 import os
 
 from fastapi import APIRouter, Request, HTTPException
@@ -16,6 +17,8 @@ from .auth import (
 )
 from .db import create_account, get_account_by_username, get_user_env_salt
 from .models import UserRegisterRequest, UserLoginRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

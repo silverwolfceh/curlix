@@ -1,4 +1,5 @@
 """Authentication helpers: password hashing, session tokens, admin/user resolution."""
+import logging
 import hashlib
 import secrets
 import uuid
@@ -8,6 +9,8 @@ from typing import Optional
 from fastapi import Request, HTTPException
 
 from .db import get_settings, save_settings, ensure_user, ensure_user_sync
+
+logger = logging.getLogger(__name__)
 
 
 # ── Password hashing ─────────────────────────────────────────────────────────

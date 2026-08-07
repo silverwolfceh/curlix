@@ -1,10 +1,13 @@
 """Saved requests router: CRUD /api/saved-requests."""
+import logging
 from fastapi import APIRouter, Request
 
 from .db import (
     list_requests, get_request, create_request, update_request, delete_request,
 )
 from .auth import get_user_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

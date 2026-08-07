@@ -1,11 +1,14 @@
 """SQLite database layer for Curlix v2."""
 
+import logging
 import sqlite3
 import os
 import json
 import hashlib
 import base64
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "curlix.db")
 

@@ -1,9 +1,12 @@
 """Environment variables router: /api/env-vars."""
+import logging
 from fastapi import APIRouter, Request
 
 from .db import list_env_vars, save_env_vars, delete_env_var
 from .auth import get_user_id
 from .models import EnvVarsRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

@@ -579,11 +579,11 @@ function createSettingsPanel() {
         <div class="settings-fields">
           <div class="settings-field">
             <label>NT ID</label>
-            <input id="auth-ntid" type="text" placeholder="your-ntid" />
+            <input id="basic-auth-ntid" type="text" placeholder="your-ntid" />
           </div>
           <div class="settings-field">
             <label>Password</label>
-            <input id="auth-password" type="password" placeholder="password" />
+            <input id="basic-auth-password" type="password" placeholder="password" />
           </div>
         </div>
       </details>
@@ -642,9 +642,9 @@ async function loadSettingsValues() {
   });
 
   // Proxy / auth settings — loaded from server settings.
-  const ids = ['auth-ntid', 'auth-password', 'proxy-url', 'proxy-user', 'proxy-pass'];
+  const ids = ['basic-auth-ntid', 'basic-auth-password', 'proxy-url', 'proxy-user', 'proxy-pass'];
   const map = {
-    'auth-ntid': 'auth_ntid', 'auth-password': 'auth_password',
+    'basic-auth-ntid': 'auth_ntid', 'basic-auth-password': 'auth_password',
     'proxy-url': 'proxy_url', 'proxy-user': 'proxy_user', 'proxy-pass': 'proxy_pass',
   };
   ids.forEach(id => {
@@ -672,7 +672,7 @@ async function doSaveSettings() {
 
   // Proxy / auth settings — saved to server.
   const map = {
-    'auth-ntid': 'auth_ntid', 'auth-password': 'auth_password',
+    'basic-auth-ntid': 'auth_ntid', 'basic-auth-password': 'auth_password',
     'proxy-url': 'proxy_url', 'proxy-user': 'proxy_user', 'proxy-pass': 'proxy_pass',
   };
   const data = {};
@@ -824,6 +824,8 @@ function renderHeaderAuth() {
     chip.classList.remove('hidden');
     chipName.textContent = _session.username;
     logoutBtn.classList.remove('hidden');
+    const flowsBtn = document.getElementById('flows-btn');
+    if (flowsBtn) flowsBtn.classList.remove('hidden');
     if (loginBtn) loginBtn.classList.add('hidden');
     // Update admin button visibility
     const adminBtn = document.getElementById('admin-btn');
@@ -831,6 +833,8 @@ function renderHeaderAuth() {
   } else {
     chip.classList.add('hidden');
     logoutBtn.classList.add('hidden');
+    const flowsBtn = document.getElementById('flows-btn');
+    if (flowsBtn) flowsBtn.classList.add('hidden');
     if (loginBtn) loginBtn.classList.remove('hidden');
   }
   renderBurgerAuth();
@@ -993,7 +997,10 @@ function createTabPanel(id) {
         <summary>Response Headers</summary>
         <div id="resp-headers-${id}" class="resp-headers"></div>
       </details>
-      <pre id="response-body-${id}" class="response-body"></pre>
+      <div class="response-body-wrap">
+        <pre id="response-body-${id}" class="response-body"></pre>
+        <button id="copy-response-btn-${id}" class="copy-response-icon-btn hidden" onclick="copyResponse('${id}')" title="Copy response body to clipboard"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 2a2 2 0 00-2 2v14a2 2 0 002 2h8a2 2 0 002-2V8l-6-6H6zm7 1.5L16.5 9H13V3.5zM8 11h8v2H8zm0 4h5v2H8z"/></svg></button>
+      </div>
     </div>
 
     <div class="ai-assist">
@@ -1322,6 +1329,17 @@ function filenameFromResponse(url, contentType, contentDisposition) {
   return 'download' + (extMap[ct] || '');
 }
 
+function copyResponse(id) {
+  const body = document.getElementById('response-body-' + id).textContent;
+  navigator.clipboard.writeText(body).then(() => {
+    const button = document.getElementById('copy-response-btn-' + id);
+    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 1l3 3 10-10 2 2-12 12-7-7z"/></svg>';
+    setTimeout(() => {
+      button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 2a2 2 0 00-2 2v14a2 2 0 002 2h8a2 2 0 002-2V8l-6-6H6zm7 1.5L16.5 9H13V3.5zM8 11h8v2H8zm0 4h5v2H8z"/></svg>';
+    }, 1500);
+  });
+}
+
 function saveResponseToFile(id) {
   const btn = document.getElementById('save-file-btn-' + id);
   const b64 = btn.dataset.b64;
@@ -1561,7 +1579,15 @@ async function sendRequest(id) {
     const cdKeyResp = findHeaderKey(data.headers, 'Content-Disposition');
     const contentType = ctKeyResp ? data.headers[ctKeyResp] : '';
     const contentDisposition = cdKeyResp ? data.headers[cdKeyResp] : '';
-    if (data.body_b64 && isDownloadableContentType(contentType, contentDisposition)) {
+    const isFile = data.body_b64 && isDownloadableContentType(contentType, contentDisposition);
+
+    const copyBtn = document.getElementById('copy-response-btn-' + id);
+    if (!isFile) {
+      copyBtn.classList.remove('hidden');
+    } else {
+      copyBtn.classList.add('hidden');
+    }
+    if (isFile) {
       saveBtn.dataset.b64 = data.body_b64;
       saveBtn.dataset.contentType = contentType;
       saveBtn.dataset.filename = filenameFromResponse(url, contentType, contentDisposition);

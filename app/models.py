@@ -1,6 +1,9 @@
 """Pydantic models shared across Curlix routers."""
+import logging
 from pydantic import BaseModel
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 class ProxyRequest(BaseModel):
@@ -79,6 +82,7 @@ class EnvVarsRequest(BaseModel):
 class FlowRunRequest(BaseModel):
     graph: dict
     vars: dict = {}
+    env_vars: dict = {}
     flow_id: Optional[int] = None
     flow_name: Optional[str] = None
     use_proxy: bool = False

@@ -1,8 +1,11 @@
 """History router: list / add / clear / delete /api/history."""
+import logging
 from fastapi import APIRouter, Request
 
 from .db import list_history, add_history, clear_history, delete_history_entry
 from .auth import get_user_id
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 

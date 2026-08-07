@@ -1,10 +1,13 @@
 """Auth router: login, logout, admin check."""
+import logging
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse
 
 from .db import get_settings
 from .auth import verify_password, issue_token, invalidate_token
 from .models import LoginRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
