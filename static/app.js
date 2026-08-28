@@ -524,6 +524,7 @@ function createSettingsTabButton() {
     if (e.target.classList.contains('req-tab-close')) return;
     switchToTab(SETTINGS_TAB_ID);
   });
+  btn.addEventListener('contextmenu', e => showTabContextMenu(e, SETTINGS_TAB_ID));
   const addBtn = document.querySelector('.req-tab-add');
   document.getElementById('req-tabbar').insertBefore(btn, addBtn);
 }
@@ -1046,6 +1047,7 @@ function createTabButton(id, label) {
     if (e.target.classList.contains('req-tab-close')) return;
     switchToTab(id);
   });
+  btn.addEventListener('contextmenu', e => showTabContextMenu(e, id));
   const addBtn = document.querySelector('.req-tab-add');
   document.getElementById('req-tabbar').insertBefore(btn, addBtn);
 }
@@ -1079,6 +1081,78 @@ function closeTab(e, id) {
     const next = tabs[Math.min(idx, tabs.length - 1)];
     switchToTab(next.id);
   }
+}
+
+function closeOtherTabs(id) {
+  const keep = tabs.find(t => t.id === id);
+  if (!keep) return;
+  tabs.slice().forEach(t => {
+    if (t.id === id) return;
+    _tabFiles[t.id] = null;
+    document.getElementById('tab-btn-' + t.id)?.remove();
+    document.getElementById('panel-' + t.id)?.remove();
+  });
+  tabs.length = 0;
+  tabs.push(keep);
+  // The Settings tab button/panel isn't tracked in `tabs` — remove it too.
+  document.getElementById('tab-btn-' + SETTINGS_TAB_ID)?.remove();
+  document.getElementById('panel-' + SETTINGS_TAB_ID)?.remove();
+  if (activeTabId !== id) switchToTab(id);
+}
+
+function duplicateTab(id) {
+  const srcBtn = document.getElementById('tab-btn-' + id);
+  if (!srcBtn) return;
+  const newId = addRequestTab(null);
+  // Place the new tab button right after the source tab.
+  srcBtn.after(document.getElementById('tab-btn-' + newId));
+  document.getElementById('method-' + newId).value = document.getElementById('method-' + id).value;
+  updateBodyVisibility(newId);
+  document.getElementById('url-' + newId).value = document.getElementById('url-' + id).value;
+  setHeaders(newId, getHeaders(id));
+  setCookies(newId, getCookies(id));
+  document.getElementById('body-' + newId).value = document.getElementById('body-' + id).value;
+  ['proxy', 'ntlm', 'kerberos'].forEach(opt => {
+    document.getElementById('opt-' + opt + '-' + newId).checked = document.getElementById('opt-' + opt + '-' + id).checked;
+  });
+  const aiDesc = document.getElementById('ai-desc-' + id);
+  if (aiDesc) document.getElementById('ai-desc-' + newId).value = aiDesc.value;
+  const tab = tabs.find(t => t.id === id);
+  updateTabLabel(newId, (tab ? tab.label : 'Request') + ' (copy)');
+}
+
+// ── Tab context menu ────────────────────────────────────────────────────────
+
+let _tabMenu = null;
+
+function showTabContextMenu(e, id) {
+  e.preventDefault();
+  hideTabContextMenu();
+  _tabMenu = document.createElement('div');
+  _tabMenu.className = 'tab-context-menu';
+  const items = [];
+  if (id !== SETTINGS_TAB_ID) items.push(['duplicate', 'Duplicate tab']);
+  items.push(['closeOthers', 'Close other tabs']);
+  _tabMenu.innerHTML = items.map(([action, text]) =>
+    `<button type="button" class="tab-context-item" data-action="${action}">${text}</button>`).join('');
+  document.body.appendChild(_tabMenu);
+  const rect = _tabMenu.getBoundingClientRect();
+  _tabMenu.style.left = Math.min(e.clientX, window.innerWidth - rect.width - 8) + 'px';
+  _tabMenu.style.top = Math.min(e.clientY, window.innerHeight - rect.height - 8) + 'px';
+  _tabMenu.querySelectorAll('.tab-context-item').forEach(item => {
+    item.addEventListener('click', () => {
+      if (item.dataset.action === 'closeOthers') closeOtherTabs(id);
+      else if (item.dataset.action === 'duplicate') duplicateTab(id);
+      hideTabContextMenu();
+    });
+  });
+  setTimeout(() => document.addEventListener('click', hideTabContextMenu, { once: true }), 0);
+}
+
+function hideTabContextMenu() {
+  _tabMenu?.remove();
+  _tabMenu = null;
+  document.removeEventListener('click', hideTabContextMenu);
 }
 
 function updateTabLabel(id, label) {
