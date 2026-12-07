@@ -8,6 +8,7 @@ Variable substitution reuses the same {{VAR}} token convention as the main app.
 import asyncio
 import logging
 import re
+import threading
 from typing import Optional
 
 import requests
@@ -20,10 +21,13 @@ from .db import (
 from .auth import get_user_id
 from .models import FlowRunRequest
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("curlix.flows")
 from .proxy import configure_session, send_via_session
 
 router = APIRouter()
+
+# Active flow stop signals: (user_id + ":" + flow_id) -> threading.Event
+_ACTIVE_FLOW_STOPS: dict[str, threading.Event] = {}
 
 _VAR_RE = re.compile(r"\{\{(\w+)\}\}")
 
@@ -172,7 +176,37 @@ def extract_jsonpath(obj, expr: str):
     return cur
 
 
-def apply_extract_rules(rules, status, headers, body, variables: dict):
+def extract_cookie_value(cookie_name: str, cookies: dict, session_cookies: dict, headers: dict) -> Optional[str]:
+    """Extract a cookie value by name from response cookies, session cookies, or Set-Cookie headers."""
+    if not cookie_name:
+        return None
+    name_clean = cookie_name.strip()
+    if cookies and name_clean in cookies:
+        return cookies[name_clean]
+    if cookies:
+        for k, v in cookies.items():
+            if k.lower() == name_clean.lower():
+                return v
+    if session_cookies and name_clean in session_cookies:
+        return session_cookies[name_clean]
+    if session_cookies:
+        for k, v in session_cookies.items():
+            if k.lower() == name_clean.lower():
+                return v
+    # Parse from Set-Cookie header (supports multiple cookies in single or separate headers)
+    for k, v in (headers or {}).items():
+        if k.lower() == "set-cookie":
+            pattern = rf"(?:^|[;,]\s*){re.escape(name_clean)}=([^;,\s]+)"
+            m = re.search(pattern, str(v), re.IGNORECASE)
+            if m:
+                val = m.group(1).strip()
+                if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                    val = val[1:-1]
+                return val
+    return None
+
+
+def apply_extract_rules(rules, status, headers, body, variables: dict, cookies: dict = None, session_cookies: dict = None):
     """Apply a node's `extract` rules against a response, updating `variables`."""
     import json as _json
     for rule in rules or []:
@@ -190,10 +224,18 @@ def apply_extract_rules(rules, status, headers, body, variables: dict):
                     if k.lower() == expr.strip().lower():
                         value = v
                         break
+            elif source == "cookie":
+                value = extract_cookie_value(expr, cookies or {}, session_cookies or {}, headers or {})
             elif source == "regex":
                 m = re.search(expr, body or "")
                 if m:
                     value = m.group(1) if m.groups() else m.group(0)
+                else:
+                    # Also search formatted headers string
+                    headers_str = "\n".join(f"{k}: {v}" for k, v in (headers or {}).items())
+                    m = re.search(expr, headers_str)
+                    if m:
+                        value = m.group(1) if m.groups() else m.group(0)
             elif source == "body":
                 try:
                     parsed = _json.loads(body or "null")
@@ -204,6 +246,217 @@ def apply_extract_rules(rules, status, headers, body, variables: dict):
             value = None
         if value is not None:
             variables[var] = value if isinstance(value, str) else str(value)
+
+
+class ResponseHelper:
+    """Convenience helper representing the prior HTTP response."""
+    def __init__(self, status: int, headers: dict, cookies: dict, body: str, json_data):
+        self.status_code = status or 0
+        self.status = status or 0
+        self.headers = dict(headers or {})
+        self.cookies = dict(cookies or {})
+        self.text = str(body or "")
+        self.body = self.text
+        self._json_data = json_data
+        self.ok = 200 <= (status or 0) < 400
+
+    def json(self):
+        if self._json_data is not None:
+            return self._json_data
+        if self.text:
+            import json as _json
+            return _json.loads(self.text)
+        return None
+
+    def __repr__(self):
+        return f"<Response [{self.status_code}]>"
+
+
+def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: dict, body: str, status: int):
+    """Execute a user Python script to transform data and set/update flow variables."""
+    import builtins
+    import contextlib
+    import io
+    import json as _json
+    import re as _re
+    import base64 as _base64
+    import urllib.parse as _urlparse
+    import math as _math
+    import hashlib as _hashlib
+    import datetime as _datetime
+    import time as _time
+    import traceback
+
+    stdout_buf = io.StringIO()
+
+    # Make json.load tolerant so passing a string (e.g. json.load(body)) works without error
+    _orig_json_load = _json.load
+    def _tolerant_json_load(fp, *args, **kwargs):
+        if isinstance(fp, (str, bytes)):
+            return _json.loads(fp, *args, **kwargs)
+        return _orig_json_load(fp, *args, **kwargs)
+    _json.load = _tolerant_json_load
+
+    json_data = None
+    json_parse_error = None
+    if body:
+        try:
+            json_data = _json.loads(body)
+        except Exception as _je:
+            json_parse_error = str(_je)
+
+    resp_obj = ResponseHelper(
+        status=status,
+        headers=headers,
+        cookies=cookies,
+        body=body,
+        json_data=json_data,
+    )
+
+    # Provide full Python builtins so imports (import json, re, math, requests, etc.)
+    # and standard library / installed modules work out of the box.
+    builtins_dict = dict(builtins.__dict__)
+    # Override print to write to stdout_buf by default
+    builtins_dict["print"] = lambda *args, **kw: print(*args, file=kw.pop("file", stdout_buf), **kw)
+
+    script_variables = dict(variables or {})
+    script_cookies = dict(cookies or {})
+    script_headers = dict(headers or {})
+
+    script_globals = {
+        "__name__": "__main__",
+        "__file__": "code_node.py",
+        "__builtins__": builtins_dict,
+        # Pre-import common convenience modules
+        "json": _json,
+        "re": _re,
+        "base64": _base64,
+        "urllib_parse": _urlparse,
+        "urlparse": _urlparse,
+        "math": _math,
+        "hashlib": _hashlib,
+        "datetime": _datetime,
+        "time": _time,
+        # Injected response & context data
+        "variables": script_variables,
+        "headers": script_headers,
+        "cookies": script_cookies,
+        "body": str(body or ""),
+        "status": int(status or 0),
+        "json_data": json_data,
+        "response": resp_obj,
+        "resp": resp_obj,
+    }
+
+    raw_code = (code_str or "").strip()
+    if not raw_code:
+        return True, None, "", dict(variables or {})
+
+    initial_keys = set(script_globals.keys())
+
+    # Determine whether the script is a complete Python file or a snippet with top-level return
+    code_obj = None
+    is_wrapped = False
+    try:
+        code_obj = compile(raw_code, "code_node.py", "exec")
+    except SyntaxError as se:
+        if "return" in str(se):
+            # Snippet uses top-level return statement -> wrap in function entrypoint
+            lines = raw_code.splitlines()
+            wrapped_code = (
+                "def _user_entrypoint():\n"
+                "    global variables, result\n"
+                + "\n".join("    " + line for line in lines)
+                + "\n_ret_val = _user_entrypoint()"
+            )
+            try:
+                code_obj = compile(wrapped_code, "code_node.py", "exec")
+                is_wrapped = True
+            except Exception as e_wrap:
+                return False, f"SyntaxError in code: {e_wrap}", stdout_buf.getvalue(), dict(variables or {})
+        else:
+            return False, f"SyntaxError: {se}", stdout_buf.getvalue(), dict(variables or {})
+
+    try:
+        # Redirect sys.stdout and sys.stderr to capture user prints and logging
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stdout_buf):
+            exec(code_obj, script_globals)
+
+        new_vars = dict(variables or {})
+
+        def _format_var(val):
+            if val is None:
+                return ""
+            if isinstance(val, str):
+                return val
+            if isinstance(val, (dict, list)):
+                try:
+                    return _json.dumps(val)
+                except Exception:
+                    return str(val)
+            return str(val)
+
+        # 1. Check returned dictionary (if wrapped entrypoint was executed)
+        ret = script_globals.get("_ret_val")
+        if isinstance(ret, dict):
+            for k, v in ret.items():
+                new_vars[str(k)] = _format_var(v)
+
+        # 2. Check directly mutated or reassigned `variables` dict
+        cur_vars = script_globals.get("variables")
+        if isinstance(cur_vars, dict):
+            for k, v in cur_vars.items():
+                new_vars[str(k)] = _format_var(v)
+
+        # 3. Check explicit `result` dict assigned in script
+        res_var = script_globals.get("result")
+        if isinstance(res_var, dict):
+            for k, v in res_var.items():
+                new_vars[str(k)] = _format_var(v)
+
+        # 4. If main() was defined and result wasn't set, invoke main() if 0-arg callable
+        if not is_wrapped and not isinstance(res_var, dict) and not isinstance(ret, dict):
+            main_fn = script_globals.get("main")
+            if callable(main_fn):
+                try:
+                    main_ret = main_fn()
+                    if isinstance(main_ret, dict):
+                        for k, v in main_ret.items():
+                            new_vars[str(k)] = _format_var(v)
+                except TypeError:
+                    pass
+
+        # 5. Capture any newly assigned top-level script variables (e.g. buildresult = ...)
+        if not is_wrapped and not isinstance(res_var, dict) and not isinstance(ret, dict):
+            import types
+            for k, v in script_globals.items():
+                if k.startswith("_") or k in initial_keys:
+                    continue
+                if isinstance(v, (types.ModuleType, types.FunctionType)) or callable(v):
+                    continue
+                if k not in new_vars and isinstance(v, (str, int, float, bool, dict, list)):
+                    new_vars[str(k)] = _format_var(v)
+
+        # Determine which variables were actually modified or added in this execution
+        initial_vars_map = dict(variables or {})
+        modified_vars = {
+            k: v for k, v in new_vars.items()
+            if k not in initial_vars_map or initial_vars_map[k] != v
+        }
+
+        return True, None, stdout_buf.getvalue(), new_vars, modified_vars
+
+    except Exception as e:
+        tb_lines = traceback.format_exception(type(e), e, e.__traceback__)
+        user_tb = "".join(line for line in tb_lines if "flows_routes.py" not in line)
+        err_msg = user_tb.strip() if user_tb.strip() else str(e)
+        if isinstance(e, TypeError) and "'NoneType' object is not subscriptable" in str(e):
+            if json_data is None:
+                if not body:
+                    err_msg += "\n\n[Tip] `json_data` is None because the response body is empty. Ensure the preceding Request node has been executed."
+                elif json_parse_error:
+                    err_msg += f"\n\n[Tip] `json_data` is None because the response body could not be parsed as JSON ({json_parse_error}). Status: {status}, Body preview: {body[:200]!r}"
+        return False, err_msg, stdout_buf.getvalue(), dict(variables or {}), {}
 
 
 def topo_sort(nodes: list, edges: list) -> list:
@@ -242,7 +495,7 @@ def topo_sort(nodes: list, edges: list) -> list:
     return order
 
 
-def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
+def _run_flow_sync(req: FlowRunRequest, on_event=None, stop_event: Optional[threading.Event] = None) -> list:
     """Blocking flow runner — executed in a worker thread.
 
     If `on_event` is given, it's called synchronously with a dict right
@@ -258,19 +511,128 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
     nodes = {n["id"]: n for n in req.graph.get("nodes", [])}
     order = topo_sort(req.graph.get("nodes", []), req.graph.get("edges", []))
 
+    if req.target_node_id:
+        # Run only this specific node
+        if req.target_node_id in nodes:
+            order = [req.target_node_id]
+        else:
+            order = []
+    elif req.start_node_id:
+        # Run starting from start_node_id and its downstream reachable nodes
+        edges = req.graph.get("edges", [])
+        adj = {}
+        for e in edges:
+            adj.setdefault(e.get("from"), []).append(e.get("to"))
+        reachable = set()
+        def dfs(cur):
+            if cur in reachable:
+                return
+            reachable.add(cur)
+            for nxt in adj.get(cur, []):
+                dfs(nxt)
+        dfs(req.start_node_id)
+        order = [nid for nid in order if nid in reachable]
+
     # Merge env vars into variables — flow-level extract/setvar vars take precedence
     variables = dict(req.env_vars or {})
     variables.update(dict(req.vars or {}))
     session = requests.Session()
     configure_session(session, req)
 
+    # Seed initial cookies and persistent headers from prior runs if provided
+    if req.initial_cookies:
+        session.cookies.update(req.initial_cookies)
+    if req.initial_headers:
+        for k, v in req.initial_headers.items():
+            if k.lower() not in _NON_PERSISTENT_HEADERS:
+                session.headers[k] = v
+
+    last_status = req.initial_status or 0
+    last_headers = dict(req.initial_headers or {})
+    last_cookies = dict(req.initial_cookies or {})
+    last_body = str(req.initial_body or "")
+
+    # For targeted node runs, if initial_body is incomplete/truncated or empty,
+    # recover the full uncorrupted response body from recent run history in DB
+    if req.target_node_id and req.flow_id:
+        needs_full_body = False
+        trimmed = last_body.strip()
+        if trimmed.startswith(("{", "[")):
+            try:
+                import json as _j
+                _j.loads(trimmed)
+            except Exception:
+                needs_full_body = True
+        elif not trimmed:
+            needs_full_body = True
+
+        if needs_full_body:
+            try:
+                edges = req.graph.get("edges", [])
+                pred_ids = [e.get("from") for e in edges if e.get("to") == req.target_node_id]
+                if pred_ids:
+                    from .db import get_db
+                    import json as _j, base64 as _b64
+                    conn = get_db()
+                    rows = conn.execute(
+                        "SELECT results FROM flow_runs WHERE flow_id=? ORDER BY id DESC LIMIT 30",
+                        (req.flow_id,),
+                    ).fetchall()
+                    conn.close()
+                    for (r_json,) in rows:
+                        r_list = _j.loads(r_json) if r_json else []
+                        for item in r_list:
+                            if item.get("id") in pred_ids:
+                                candidate = item.get("response_body") or ""
+                                if item.get("response_body_b64"):
+                                    try:
+                                        decoded = _b64.b64decode(item["response_body_b64"]).decode("utf-8", errors="ignore")
+                                        if len(decoded) > len(candidate):
+                                            candidate = decoded
+                                    except Exception:
+                                        pass
+                                if candidate and len(candidate) > len(last_body):
+                                    last_body = candidate
+                                    if item.get("status"):
+                                        last_status = item["status"]
+                                    if item.get("response_headers"):
+                                        last_headers.update(item["response_headers"])
+                                    break
+                        if len(last_body) > len(req.initial_body or ""):
+                            break
+            except Exception:
+                pass
+
+    flow_label = f"flow:{req.flow_id}" if req.flow_id else "flow:adhoc"
+    logger.info("[%s] Run starting with %d node(s) (order: %s)", flow_label, len(order), order)
+
     results = []
     for nid in order:
+        if stop_event and stop_event.is_set():
+            logger.info("[%s] Execution stopped by user at node '%s'", flow_label, nid)
+            emit("node_done", {
+                "id": nid, "type": "stop", "title": "Stopped", "ok": False,
+                "stopped": True, "error": "Execution stopped by user",
+            })
+            break
+
         node = nodes.get(nid)
         if not node:
             continue
         ntype = node.get("type")
         title = node.get("title") or nid
+
+        if node.get("disabled") and not (req.target_node_id and req.target_node_id == nid):
+            logger.info("[%s] Node '%s' (%s) skipped (disabled)", flow_label, title, nid)
+            result = {
+                "id": nid, "type": ntype, "title": title, "ok": True,
+                "disabled": True, "skipped": True, "status": 0, "reason": "Disabled (skipped)",
+                "vars": dict(variables),
+            }
+            results.append(result)
+            emit("node_done", result)
+            continue
+
         emit("node_start", {"id": nid, "type": ntype, "title": title})
 
         if ntype == "setvar":
@@ -278,24 +640,81 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
                 key = v.get("key")
                 if key:
                     variables[key] = resolve_vars(v.get("value", ""), variables)
+            set_keys = [v.get("key") for v in node.get("vars", []) if v.get("key")]
+            logger.info("[%s] SetVar node '%s' updated vars: %s", flow_label, title, set_keys)
             result = {
                 "id": nid, "type": "setvar", "title": title, "ok": True,
+                "session_cookies": session.cookies.get_dict(),
+                "session_headers": {k: v for k, v in session.headers.items() if k.lower() not in _NON_PERSISTENT_HEADERS},
                 "vars": dict(variables),
             }
             results.append(result)
             emit("node_done", result)
             continue
 
+        if ntype == "code":
+            if stop_event and stop_event.is_set():
+                break
+            code_str = node.get("code", "")
+            current_cookies = {**session.cookies.get_dict(), **last_cookies}
+            ok, err, stdout_logs, updated_vars, modified_vars = execute_code_node(
+                code_str=code_str,
+                variables=variables,
+                headers=last_headers,
+                cookies=current_cookies,
+                body=last_body,
+                status=last_status,
+            )
+            variables.update(updated_vars)
+            logger.info(
+                "[%s] Code node '%s' -> %s (modified vars: %s)",
+                flow_label, title, "OK" if ok else f"ERR: {err}", list(modified_vars.keys())
+            )
+            result = {
+                "id": nid, "type": "code", "title": title, "ok": ok,
+                "output": stdout_logs,
+                "error": err,
+                "session_cookies": session.cookies.get_dict(),
+                "session_headers": {k: v for k, v in session.headers.items() if k.lower() not in _NON_PERSISTENT_HEADERS},
+                "vars": dict(variables),
+                "modified_vars": dict(modified_vars),
+            }
+            results.append(result)
+            emit("node_done", result)
+            if not ok:
+                break
+            continue
+
         if ntype == "request":
+            if stop_event and stop_event.is_set():
+                break
             r = node.get("request", {})
             method = resolve_vars(r.get("method", "GET"), variables)
             url = resolve_vars(r.get("url", ""), variables)
             headers = resolve_dict(r.get("headers"), variables)
             cookies = resolve_dict(r.get("cookies"), variables)
             body = resolve_vars(r.get("body", ""), variables)
+            # Combine carried session headers (excluding requests internal defaults) with this node's resolved headers
+            session_carried = {
+                k: v for k, v in session.headers.items()
+                if k.lower() not in {'user-agent', 'accept-encoding', 'connection'}
+            }
+            resolved_request_headers = {**session_carried, **headers}
             try:
                 resp = send_via_session(session, method, url, headers, cookies, body)
-                apply_extract_rules(node.get("extract"), resp["status"], resp["headers"], resp["body"], variables)
+                last_status = resp["status"]
+                last_headers = dict(resp["headers"])
+                last_cookies = dict(session.cookies.get_dict())
+                last_body = str(resp["body"] or "")
+                apply_extract_rules(
+                    node.get("extract"),
+                    resp["status"],
+                    resp["headers"],
+                    resp["body"],
+                    variables,
+                    cookies=resp.get("cookies", {}),
+                    session_cookies=session.cookies.get_dict(),
+                )
                 # Carry this node's own headers/cookies forward onto the shared
                 # session so later nodes inherit them automatically — e.g. an
                 # Authorization header or manually-set cookie configured on
@@ -310,16 +729,31 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
                 result = {
                     "id": nid, "type": "request", "title": title, "ok": resp["status"] < 400,
                     "status": resp["status"], "reason": resp["reason"],
+                    "request_url": url,
+                    "request_method": method,
+                    "request_headers": resolved_request_headers,
+                    "actual_request_headers": resp.get("request_headers", {}),
                     "response_headers": resp["headers"],
-                    "response_body": resp["body"][:5000],
-                    "response_body_b64": resp["body_b64"],
+                    "response_cookies": resp.get("cookies", {}),
+                    "session_cookies": session.cookies.get_dict(),
+                    "session_headers": {k: v for k, v in session.headers.items() if k.lower() not in _NON_PERSISTENT_HEADERS},
+                    "response_body": str(resp.get("body") or ""),
+                    "response_body_b64": resp.get("body_b64"),
                     "vars": dict(variables),
                 }
                 results.append(result)
+                logger.info(
+                    "[%s] Request node '%s' (%s) -> %d %s",
+                    flow_label, title, nid, resp["status"], resp["reason"]
+                )
                 emit("node_done", result)
             except Exception as e:
+                logger.error("[%s] Request node '%s' (%s) FAIL: %s", flow_label, title, nid, e)
                 result = {
                     "id": nid, "type": "request", "title": title, "ok": False,
+                    "request_url": url,
+                    "request_method": method,
+                    "request_headers": resolved_request_headers,
                     "error": str(e), "vars": dict(variables),
                 }
                 results.append(result)
@@ -332,6 +766,7 @@ def _run_flow_sync(req: FlowRunRequest, on_event=None) -> list:
         results.append(result)
         emit("node_done", result)
 
+    logger.info("[%s] Run completed: %d node(s) executed", flow_label, len(results))
     return results
 
 
@@ -349,12 +784,31 @@ def _persist_run(user_id: str, req: FlowRunRequest, results: list):
         pass
 
 
+@router.post("/api/flows/{flow_id}/stop")
+@router.post("/api/flows/stop")
+async def stop_flow_api(request: Request, flow_id: Optional[int] = None):
+    await get_user_id(request)
+    user_id = request.state.user_id
+    stopped = False
+    for k, ev in list(_ACTIVE_FLOW_STOPS.items()):
+        if k.startswith(f"{user_id}:"):
+            ev.set()
+            stopped = True
+    return {"ok": True, "stopped": stopped}
+
+
 @router.post("/api/flows/run")
 async def run_flow_api(request: Request, req: FlowRunRequest):
     user_id = await get_user_id(request)
-    results = await asyncio.to_thread(_run_flow_sync, req)
-    _persist_run(user_id, req, results)
-    return {"results": results}
+    key = f"{user_id}:{req.flow_id}" if req.flow_id else f"{user_id}:adhoc"
+    stop_event = threading.Event()
+    _ACTIVE_FLOW_STOPS[key] = stop_event
+    try:
+        results = await asyncio.to_thread(_run_flow_sync, req, None, stop_event)
+        _persist_run(user_id, req, results)
+        return {"results": results}
+    finally:
+        _ACTIVE_FLOW_STOPS.pop(key, None)
 
 
 @router.websocket("/api/flows/run-ws")
@@ -391,13 +845,16 @@ async def run_flow_ws(websocket: WebSocket):
     loop = asyncio.get_event_loop()
     queue: asyncio.Queue = asyncio.Queue()
     run_results: list = []
+    stop_event = threading.Event()
+    key = f"{user_id}:{req.flow_id}" if req.flow_id else f"{user_id}:adhoc"
+    _ACTIVE_FLOW_STOPS[key] = stop_event
 
     def on_event(evt):
         loop.call_soon_threadsafe(queue.put_nowait, evt)
 
     async def run_and_signal():
         try:
-            run_results.extend(await asyncio.to_thread(_run_flow_sync, req, on_event))
+            run_results.extend(await asyncio.to_thread(_run_flow_sync, req, on_event, stop_event))
         except Exception as e:
             on_event({"event": "error", "detail": str(e)})
         finally:
@@ -412,7 +869,12 @@ async def run_flow_ws(websocket: WebSocket):
                 _persist_run(user_id, req, run_results)
                 break
     except WebSocketDisconnect:
-        pass
+        stop_event.set()
     finally:
+        stop_event.set()
         task.cancel()
-        await websocket.close()
+        _ACTIVE_FLOW_STOPS.pop(key, None)
+        try:
+            await websocket.close()
+        except Exception:
+            pass

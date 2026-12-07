@@ -93,3 +93,9 @@ class FlowRunRequest(BaseModel):
     ntlm_user: Optional[str] = None
     ntlm_pass: Optional[str] = None
     use_kerberos: bool = False
+    target_node_id: Optional[str] = None
+    start_node_id: Optional[str] = None
+    initial_cookies: Optional[dict] = None
+    initial_headers: Optional[dict] = None
+    initial_body: Optional[str] = None
+    initial_status: Optional[int] = None

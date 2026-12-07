@@ -12,6 +12,9 @@ Send requests, manage environments, build requests from natural language via AI,
 - **Full HTTP method support** — GET, POST, PUT, PATCH, DELETE
 - **Headers & Cookies** — collapsible editors per request
 - **Environment variables** — `{{VAR}}` substitution across URL, headers, cookies, and body
+- **Visual API Flows** — compose multi-step automated workflows on an interactive canvas (`/flow.html`)
+- **Python Script Nodes** — write full Python scripts (`import json`, `re`, `requests`, `base64`, etc.) with response helpers, data extraction, and variable exports
+- **Shared Session & Cookie Jar** — automated `Set-Cookie` handling and authentication carry-over across flow steps
 - **Request history** — automatic logging of every request with full request/response details
 - **Save & organize** — persist requests with names, tags, and AI prompts; export/import as JSON
 - **AI Assist** — describe a request in plain English (or paste a curl command); AI fills the form automatically
@@ -49,16 +52,17 @@ pip install -r requirements.txt
 ### Running the App
 
 ```powershell
-# Make sure the virtual environment is activated
-.venv\Scripts\activate
+# With uv (recommended)
+uv run uvicorn main:app --reload
 
-# Start the development server
-.venv\Scripts\uvicorn.exe main:app --reload
+# Or with activated virtual environment
+.venv\Scripts\activate
+uvicorn main:app --reload
 ```
 
-Open **http://localhost:5555** in your browser.
-
-Admin panel: **http://localhost:5555/admin**
+- **App:** [http://localhost:5555](http://localhost:5555)
+- **Flows Studio:** [http://localhost:5555/flow.html](http://localhost:5555/flow.html)
+- **Admin panel:** [http://localhost:5555/admin](http://localhost:5555/admin)
 
 ### Default Admin Account
 
@@ -122,6 +126,41 @@ Access in **Settings** (⚙️ icon) or the **Settings** tab:
 - **NT ID/Password** — Basic auth credentials
 - Per-request checkboxes: **Use Proxy**, **Use NTLM**, **Use Kerberos**
 
+## Visual API Flows (`/flow.html`)
+
+Curlix includes a full node-based workflow builder for multi-step API chains, automated testing, and complex authentication sequences (e.g., login → extract session token → trigger build → poll status).
+
+### Node Types
+
+1. **Request Node**:
+   - Standard HTTP request (method, URL, headers, cookies, body) with `{{VAR}}` resolution.
+   - Shares a persistent cookie jar with subsequent requests (automatic `Set-Cookie` handling).
+   - Built-in variable extraction rules via JSONPath, Header name, or Regex.
+2. **Set Variable Node**:
+   - Define or compute static and dynamic flow variables between steps.
+3. **Python Code Node**:
+   - Write full Python scripts or functions with standard library and installed package imports (`import json`, `re`, `math`, `base64`, `requests`, `hashlib`, etc.).
+   - Access injected runtime context:
+     - `variables` *(dict)* — read and write flow variables.
+     - `response` / `resp` — helper object with `.status_code`, `.headers`, `.cookies`, `.text`, `.json()`, and `.ok`.
+     - `json_data` — pre-parsed JSON response body (or `None` if non-JSON).
+     - `headers` *(dict)*, `cookies` *(dict)*, `body` *(str)*, `status` *(int)*.
+   - **Flexible variable export**:
+     - `variables['TOKEN'] = val`
+     - `result = {'TOKEN': val}`
+     - `return {'TOKEN': val}`
+     - Any top-level variable assignment (`my_var = ...`) automatically exports to `{{my_var}}`.
+   - **Tolerant JSON parser**: accepts both `json.loads(body)` and `json.load(body)` cleanly.
+   - **Scope Privacy**: the inspector displays values only for variables modified in the current node, masking unmodified sensitive credentials (passwords, auth tokens).
+   - **Single-Node Execution**: click **▶ Run node** to run and debug individual nodes using preserved upstream session state without executing the entire pipeline.
+
+### Flow Execution Features
+
+- **Real-time streaming**: execution events stream live over WebSockets with visual node highlighting.
+- **Partial execution**: run starting from any node or execute a single node in isolation.
+- **Emergency stop**: abort long-running or stuck requests instantly.
+- **Run history**: inspect past executions with full request/response wire logs, variables, and output traces.
+
 ## Export & Import
 
 Share request collections with your team:
@@ -163,6 +202,8 @@ All data stored in a single SQLite database: **`curlix.db`**
 | `history` | Request history |
 | `env_vars` | Environment variables (encrypted) |
 | `collections` | Request collections |
+| `flows` | Visual API workflows and graph definitions |
+| `flow_runs` | Historical workflow executions, logs, and results |
 
 ## Deployment Options
 
@@ -185,6 +226,7 @@ Curlix automatically switches to Turso (libSQL over HTTP) when these are set, en
 
 - Environment variables are encrypted at rest using AES-GCM with PBKDF2 key derivation
 - Passwords are hashed with secure algorithms
+- Flow variables in scope mask sensitive credentials while showing modified values
 - SSL verification is disabled by default for corporate network compatibility (can be enabled per-request)
 - Always change the default admin password on first login
 
@@ -194,18 +236,27 @@ Curlix automatically switches to Turso (libSQL over HTTP) when these are set, en
 
 ```
 main.py              # Application entry point
+reset_admin.py       # Admin password recovery utility
 app/                 # Backend package
   config.py          # App factory and initialization
   db.py              # Database operations
   auth.py            # Authentication logic
-  proxy.py           # Request proxy endpoint
+  proxy.py           # Request proxy endpoint & send_via_session core
   llm.py             # AI assistant endpoint
-  ...                # Feature modules
+  flows_routes.py    # Visual flow runner, code execution, & WebSockets
+  history.py         # Request history API
+  env_vars.py        # Encrypted environment variables API
+  saved_requests.py  # Saved request management API
+  collections_routes.py # Request collections API
+  ...                # Supporting modules
 static/              # Frontend files
-  index.html         # Main application
+  index.html         # Main application workbench
+  flow.html          # Visual flow canvas
   admin.html         # Admin panel
-  app.js             # Frontend logic
-  style.css          # Styling
+  app.js             # Main workbench frontend logic
+  flow.js            # Flow canvas & runner engine
+  flow.css           # Flow styling
+  style.css          # Core workbench styling
 requirements.txt     # Python dependencies
 ```
 

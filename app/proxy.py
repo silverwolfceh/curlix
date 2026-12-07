@@ -7,17 +7,23 @@ explicit proxy is requested — matches the generated.py script behavior.
 import asyncio
 import base64
 import logging
+import time
 from urllib.parse import urlparse, urlunparse
 from typing import Optional
 
 import requests
+import urllib3
+from urllib3.exceptions import InsecureRequestWarning
 from requests_kerberos import HTTPKerberosAuth, OPTIONAL
 from requests_ntlm import HttpNtlmAuth
 from fastapi import APIRouter, HTTPException
 
 from .models import ProxyRequest
 
-logger = logging.getLogger(__name__)
+# Suppress unverified HTTPS warnings
+urllib3.disable_warnings(InsecureRequestWarning)
+
+logger = logging.getLogger("curlix.proxy")
 router = APIRouter()
 
 
@@ -72,6 +78,7 @@ def send_via_session(session: requests.Session, method: str, url: str,
     else:
         data = None
 
+    start_time = time.perf_counter()
     try:
         resp = session.request(
             method=method.upper(),
@@ -83,14 +90,24 @@ def send_via_session(session: requests.Session, method: str, url: str,
             timeout=timeout,
             verify=False,
         )
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        size_bytes = len(resp.content) if resp.content is not None else 0
+        proxy_info = f", proxy: {session.proxies.get('https') or session.proxies.get('http')}" if session.proxies else ""
+        logger.info(
+            "%s %s -> %d %s (%.1fms, %d bytes%s)",
+            method.upper(), url, resp.status_code, resp.reason, elapsed_ms, size_bytes, proxy_info
+        )
     except requests.exceptions.RequestException as e:
-        logger.error("proxy FAIL: %s", e)
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        logger.error("FAIL %s %s (%.1fms): %s", method.upper(), url, elapsed_ms, e)
         raise HTTPException(status_code=502, detail=str(e))
 
     return {
         "status": resp.status_code,
         "reason": resp.reason,
         "headers": dict(resp.headers),
+        "cookies": resp.cookies.get_dict(),
+        "request_headers": dict(resp.request.headers),
         "body": resp.text,
         # Raw bytes (base64) alongside the decoded text so the frontend can
         # save exact binary content (images, PDFs, zips, ...) to a file

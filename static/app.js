@@ -485,7 +485,7 @@ window.addEventListener('resize', () => {
 
 // ── Toast ───────────────────────────────────────────────────────────────────
 
-function showToast(msg, type) {
+function showToast(msg, type, actionLabel, onAction) {
   let container = document.getElementById('toast-container');
   if (!container) {
     container = document.createElement('div');
@@ -494,9 +494,26 @@ function showToast(msg, type) {
   }
   const toast = document.createElement('div');
   toast.className = 'toast toast-' + (type || 'info');
-  toast.textContent = msg;
+
+  const textSpan = document.createElement('span');
+  textSpan.textContent = msg;
+  toast.appendChild(textSpan);
+
+  if (actionLabel && onAction) {
+    const actBtn = document.createElement('button');
+    actBtn.type = 'button';
+    actBtn.className = 'toast-action-btn';
+    actBtn.textContent = actionLabel;
+    actBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toast.remove();
+      onAction();
+    });
+    toast.appendChild(actBtn);
+  }
+
   container.appendChild(toast);
-  setTimeout(() => toast.remove(), 3000);
+  setTimeout(() => toast.remove(), actionLabel ? 5000 : 3000);
 }
 
 // ── Settings tab ────────────────────────────────────────────────────────────
@@ -932,32 +949,24 @@ function createTabPanel(id) {
   panel.className = 'req-panel';
   panel.id = 'panel-' + id;
   panel.innerHTML = `
-    <div class="request-line">
-      <select id="method-${id}">
+    <div class="request-url-bar">
+      <select id="method-${id}" class="method-sel">
         <option>GET</option>
         <option>POST</option>
         <option>PUT</option>
         <option>PATCH</option>
         <option>DELETE</option>
       </select>
-      <input id="url-${id}" type="text" placeholder="https://httpbin.org/get" />
+      <input id="url-${id}" type="text" placeholder="https://httpbin.org/get" class="url-input" />
       <button id="send-btn-${id}" class="btn-primary" onclick="sendRequest('${id}')">&#10148; Send</button>
       <button id="save-btn-${id}" class="btn-small" onclick="saveRequest('${id}')" title="Save request">&#128190; Save</button>
+      <button id="to-flow-btn-${id}" class="btn-small btn-flow-send" onclick="sendTabRequestToFlow('${id}')" title="Send to Flows — create node in visual flow editor without sending">&#8594;&#9881; To Flow</button>
     </div>
 
-    <div class="req-options">
-      <label class="req-option-label">
-        <input type="checkbox" id="opt-proxy-${id}" />
-        Use Proxy
-      </label>
-      <label class="req-option-label">
-        <input type="checkbox" id="opt-ntlm-${id}" />
-        Use NTLM
-      </label>
-      <label class="req-option-label">
-        <input type="checkbox" id="opt-kerberos-${id}" />
-        Use Kerberos
-      </label>
+    <div class="req-options-bar">
+      <label class="opt-toggle-btn"><input type="checkbox" id="opt-proxy-${id}" /> Proxy</label>
+      <label class="opt-toggle-btn"><input type="checkbox" id="opt-ntlm-${id}" /> NTLM</label>
+      <label class="opt-toggle-btn"><input type="checkbox" id="opt-kerberos-${id}" /> Kerberos</label>
     </div>
 
     <div class="section-label">
@@ -1131,7 +1140,10 @@ function showTabContextMenu(e, id) {
   _tabMenu = document.createElement('div');
   _tabMenu.className = 'tab-context-menu';
   const items = [];
-  if (id !== SETTINGS_TAB_ID) items.push(['duplicate', 'Duplicate tab']);
+  if (id !== SETTINGS_TAB_ID) {
+    items.push(['sendToFlow', '→ Send to Flow']);
+    items.push(['duplicate', 'Duplicate tab']);
+  }
   items.push(['closeOthers', 'Close other tabs']);
   _tabMenu.innerHTML = items.map(([action, text]) =>
     `<button type="button" class="tab-context-item" data-action="${action}">${text}</button>`).join('');
@@ -1141,7 +1153,8 @@ function showTabContextMenu(e, id) {
   _tabMenu.style.top = Math.min(e.clientY, window.innerHeight - rect.height - 8) + 'px';
   _tabMenu.querySelectorAll('.tab-context-item').forEach(item => {
     item.addEventListener('click', () => {
-      if (item.dataset.action === 'closeOthers') closeOtherTabs(id);
+      if (item.dataset.action === 'sendToFlow') sendTabRequestToFlow(id);
+      else if (item.dataset.action === 'closeOthers') closeOtherTabs(id);
       else if (item.dataset.action === 'duplicate') duplicateTab(id);
       hideTabContextMenu();
     });
@@ -1933,7 +1946,35 @@ function addRequestToFlow(req) {
   try { staged = JSON.parse(localStorage.getItem('curlix:flow-staging') || '[]'); } catch (e) { staged = []; }
   staged.push(req);
   localStorage.setItem('curlix:flow-staging', JSON.stringify(staged));
-  showToast('Added to Flows — open Flows to arrange it', 'success');
+  showToast('Added to Flows — open Flows to arrange it', 'success', 'Open Flows →', () => {
+    window.location.href = '/flow';
+  });
+}
+
+function sendTabRequestToFlow(id) {
+  const urlInput = document.getElementById('url-' + id);
+  if (!urlInput) return;
+  const url = urlInput.value.trim();
+  if (!url) {
+    showToast('Please enter a URL first', 'error');
+    urlInput.focus();
+    return;
+  }
+  const method = document.getElementById('method-' + id).value;
+  const rawHeaders = getHeaders(id);
+  const rawCookies = getCookies(id);
+  const body = document.getElementById('body-' + id).value;
+  const t = tabs.find(tab => tab.id === id);
+  const name = t ? t.label : url;
+
+  addRequestToFlow({
+    name: name || url,
+    method: method,
+    url: url,
+    headers: rawHeaders,
+    cookies: rawCookies,
+    body: body,
+  });
 }
 
 async function clearHistory() {

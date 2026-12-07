@@ -395,11 +395,13 @@ function addNode(type) {
   const node = {
     id, type,
     x: 60 + (idx % 5) * 240, y: 60 + Math.floor(idx / 5) * 160,
-    title: type === 'request' ? 'New Request' : 'Set Variables',
+    title: type === 'request' ? 'New Request' : (type === 'code' ? 'Python Script' : 'Set Variables'),
   };
   if (type === 'request') {
     node.request = { method: 'GET', url: '', headers: {}, cookies: {}, body: '' };
     node.extract = [];
+  } else if (type === 'code') {
+    node.code = `# Write a complete Python script or snippet\n# Available: variables, headers, cookies, body, status, json_data, response\n# Full imports allowed: import json, re, math, base64, hashlib, requests, etc.\n\nimport json\n\n# Example: Parse previous response and set variables\nif json_data:\n    variables['TOKEN'] = json_data.get('token', '')\n    print(f"Extracted token: {variables['TOKEN']}")\n`;
   } else {
     node.vars = [{ key: '', value: '' }];
   }
@@ -559,12 +561,23 @@ function refreshNodeCard(id) {
   const node = currentGraph.nodes.find(n => n.id === id);
   const div = document.getElementById('node-' + id);
   if (!node || !div) return;
-  const badge = node.type === 'request' ? 'Request' : 'Set Var';
+  div.classList.toggle('node-disabled', !!node.disabled);
+  const badge = node.type === 'request' ? 'Request' : (node.type === 'code' ? 'Code' : 'Set Var');
+  const badgeEl = div.querySelector('.flow-node-badge');
+  badgeEl.textContent = (node.disabled ? '🚫 ' : '') + badge;
+  badgeEl.className = 'flow-node-badge type-' + node.type;
   div.querySelector('.flow-node-title').textContent = node.title || badge;
-  const preview = node.type === 'request'
-    ? (node.request?.method || 'GET') + ' ' + (node.request?.url || '(no url)')
-    : ((node.vars || []).map(v => v.key).filter(Boolean).join(', ') || 'no variables');
-  div.querySelector('.flow-node-body').textContent = preview;
+  let preview = '';
+  if (node.type === 'request') {
+    preview = (node.request?.method || 'GET') + ' ' + (node.request?.url || '(no url)');
+  } else if (node.type === 'code') {
+    const lines = (node.code || '').trim().split('\n');
+    const firstLine = lines.find(l => l.trim() && !l.trim().startsWith('#'));
+    preview = firstLine ? firstLine.trim().slice(0, 40) : 'Python script';
+  } else {
+    preview = (node.vars || []).map(v => v.key).filter(Boolean).join(', ') || 'no variables';
+  }
+  div.querySelector('.flow-node-body').textContent = (node.disabled ? '[DISABLED] ' : '') + preview;
 }
 
 function renderCanvas() {
@@ -626,10 +639,16 @@ function showNodeContextMenu(e, nodeId) {
   closeNodeContextMenu();
   selectNode(nodeId);
 
+  const node = currentGraph.nodes.find(n => n.id === nodeId);
+  const isDis = !!(node && node.disabled);
+
   const menu = document.createElement('div');
   menu.id = 'node-context-menu';
   menu.className = 'flow-context-menu';
   menu.innerHTML = `
+    <button data-action="run-node">▶ Run this node (keep session)</button>
+    <button data-action="run-from">⏩ Run from here (keep session)</button>
+    <button data-action="toggle-disabled">${isDis ? '✓ Enable node' : '🚫 Disable node'}</button>
     <button data-action="duplicate">⧉ Duplicate</button>
     <button data-action="delete">🗑 Delete</button>
   `;
@@ -641,6 +660,23 @@ function showNodeContextMenu(e, nodeId) {
   menu.style.left = Math.min(e.clientX, Math.max(0, maxX)) + 'px';
   menu.style.top = Math.min(e.clientY, Math.max(0, maxY)) + 'px';
 
+  menu.querySelector('[data-action="run-node"]').addEventListener('click', () => {
+    closeNodeContextMenu();
+    runSingleNode(nodeId);
+  });
+  menu.querySelector('[data-action="run-from"]').addEventListener('click', () => {
+    closeNodeContextMenu();
+    runFlowFromNode(nodeId);
+  });
+  menu.querySelector('[data-action="toggle-disabled"]').addEventListener('click', () => {
+    if (node) {
+      node.disabled = !node.disabled;
+      refreshNodeCard(node.id);
+      renderInspector();
+      showToast(node.disabled ? 'Node disabled (will skip during run)' : 'Node enabled', 'info');
+    }
+    closeNodeContextMenu();
+  });
   menu.querySelector('[data-action="duplicate"]').addEventListener('click', () => {
     duplicateNode(nodeId);
     closeNodeContextMenu();
@@ -711,39 +747,230 @@ function buildVarListEditor(container, list, onUpdate) {
   container._addRow = () => addRow({ key: '', value: '' });
 }
 
+function escapeRegExp(s) {
+  return String(s ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractJsonPathClient(obj, expr) {
+  expr = (expr || '').trim();
+  if (expr.startsWith('$')) expr = expr.slice(1);
+  if (expr.startsWith('.')) expr = expr.slice(1);
+  if (!expr) return obj;
+  let cur = obj;
+  for (const part of expr.split('.')) {
+    const m = part.match(/^([^\[\]]*)((?:\[\d+\])*)$/);
+    if (!m) return null;
+    const name = m[1];
+    const idxPart = m[2];
+    if (name) {
+      if (cur && typeof cur === 'object' && name in cur) {
+        cur = cur[name];
+      } else {
+        return null;
+      }
+    }
+    if (idxPart) {
+      const indices = idxPart.match(/\[(\d+)\]/g) || [];
+      for (const idxStr of indices) {
+        const i = parseInt(idxStr.replace(/[\[\]]/g, ''), 10);
+        if (Array.isArray(cur) && i < cur.length) {
+          cur = cur[i];
+        } else {
+          return null;
+        }
+      }
+    }
+  }
+  return cur;
+}
+
+function evaluateExtractRule(rule, result) {
+  if (!result) return { ok: false, error: 'No response available. Run the flow or test the request first.' };
+  const source = rule.from || 'body';
+  const expr = (rule.expr || '').trim();
+  let value = null;
+
+  try {
+    if (source === 'status') {
+      value = String(result.status ?? '');
+    } else if (source === 'header') {
+      if (!expr) return { ok: false, error: 'Enter a header name to extract' };
+      const k = findHeaderKey(result.response_headers, expr);
+      if (k && result.response_headers[k] !== undefined) {
+        value = result.response_headers[k];
+      }
+    } else if (source === 'cookie') {
+      if (!expr) return { ok: false, error: 'Enter a cookie name to extract (e.g. JSESSIONID)' };
+      // 1. Direct or case-insensitive check in response_cookies
+      if (result.response_cookies && result.response_cookies[expr] !== undefined) {
+        value = result.response_cookies[expr];
+      } else if (result.response_cookies) {
+        const lower = expr.toLowerCase();
+        for (const [ck, cv] of Object.entries(result.response_cookies)) {
+          if (ck.toLowerCase() === lower) { value = cv; break; }
+        }
+      }
+      // 2. Parse from Set-Cookie header if not found
+      if (value === null) {
+        for (const [hk, hv] of Object.entries(result.response_headers || {})) {
+          if (hk.toLowerCase() === 'set-cookie') {
+            const re = new RegExp('(?:^|[;,]\\s*)' + escapeRegExp(expr) + '=([^;,\\s]+)', 'i');
+            const m = String(hv).match(re);
+            if (m) {
+              let v = m[1].trim();
+              if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+                v = v.slice(1, -1);
+              }
+              value = v;
+              break;
+            }
+          }
+        }
+      }
+    } else if (source === 'regex') {
+      if (!expr) return { ok: false, error: 'Enter a regular expression' };
+      const re = new RegExp(expr);
+      let m = (result.response_body || '').match(re);
+      if (!m) {
+        const headersStr = Object.entries(result.response_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+        m = headersStr.match(re);
+      }
+      if (m) {
+        value = m[1] !== undefined ? m[1] : m[0];
+      }
+    } else if (source === 'body') {
+      if (!expr) return { ok: false, error: 'Enter a JSONPath expression (e.g. $.token)' };
+      let parsed = null;
+      try { parsed = JSON.parse(result.response_body || 'null'); } catch (_) {}
+      value = extractJsonPathClient(parsed, expr);
+    }
+  } catch (err) {
+    return { ok: false, error: 'Extraction error: ' + err.message };
+  }
+
+  if (value === null || value === undefined) {
+    return { ok: false, value: null, message: `No match found for "${expr}" in ${source}` };
+  }
+  return { ok: true, value: String(value) };
+}
+
+function resolveVarsWith(str, vars) {
+  if (typeof str !== 'string') return str;
+  return str.replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] !== undefined ? vars[name] : `{{${name}}}`);
+}
+
+function resolveDictWith(dict, vars) {
+  const out = {};
+  for (const [k, v] of Object.entries(dict || {})) {
+    out[resolveVarsWith(k, vars)] = resolveVarsWith(v, vars);
+  }
+  return out;
+}
+
+async function testCurrentNodeRequest(node, showNotification = true) {
+  if (!node) return;
+  await runSingleNode(node.id);
+}
+
 function buildExtractEditor(container, rules, onUpdate) {
   container.innerHTML = '';
   function addRow(r) {
-    const row = document.createElement('div');
-    row.className = 'insp-row';
-    row.innerHTML = `
-      <input placeholder="VAR_NAME" style="flex:1" />
-      <select style="max-width:74px">
-        <option value="body">body</option>
-        <option value="header">header</option>
-        <option value="regex">regex</option>
-        <option value="status">status</option>
-      </select>
-      <input placeholder="expr e.g. $.token" style="flex:1.4" />
-      <button class="btn-remove" title="Remove">&times;</button>
+    const wrap = document.createElement('div');
+    wrap.className = 'insp-extract-item';
+    wrap.innerHTML = `
+      <div class="insp-row" style="margin-bottom:4px;">
+        <input placeholder="VAR_NAME" style="flex:1;min-width:65px;" title="Variable name to assign" />
+        <select style="max-width:76px" title="Extract source">
+          <option value="body">body</option>
+          <option value="header">header</option>
+          <option value="cookie">cookie</option>
+          <option value="regex">regex</option>
+          <option value="status">status</option>
+        </select>
+        <input placeholder="expr e.g. $.token" style="flex:1.4;min-width:85px;" />
+        <button type="button" class="btn-small insp-test-rule-btn" style="padding:2px 7px;font-size:11px;flex-shrink:0;" title="Test this extraction rule">Test</button>
+        <button type="button" class="btn-remove" title="Remove">&times;</button>
+      </div>
+      <div class="insp-extract-preview"></div>
     `;
-    const inputs = row.querySelectorAll('input');
-    const sel = row.querySelector('select');
+    const inputs = wrap.querySelectorAll('input');
+    const sel = wrap.querySelector('select');
+    const testBtn = wrap.querySelector('.insp-test-rule-btn');
+    const removeBtn = wrap.querySelector('.btn-remove');
+    const previewEl = wrap.querySelector('.insp-extract-preview');
+
+    function updatePlaceholder() {
+      if (sel.value === 'cookie') inputs[1].placeholder = 'cookie name (e.g. JSESSIONID)';
+      else if (sel.value === 'header') inputs[1].placeholder = 'header (e.g. Content-Type)';
+      else if (sel.value === 'regex') inputs[1].placeholder = 'regex (e.g. JSESSIONID=([^;]+))';
+      else if (sel.value === 'status') inputs[1].placeholder = '(no expr needed)';
+      else inputs[1].placeholder = 'JSONPath e.g. $.token';
+    }
+
     inputs[0].value = r.var || '';
     sel.value = r.from || 'body';
     inputs[1].value = r.expr || '';
-    const sync = () => onUpdate(collect());
+    updatePlaceholder();
+
+    const sync = () => {
+      updatePlaceholder();
+      onUpdate(collect());
+    };
     inputs[0].addEventListener('input', sync);
     sel.addEventListener('change', sync);
     inputs[1].addEventListener('input', sync);
-    row.querySelector('.btn-remove').addEventListener('click', () => { row.remove(); onUpdate(collect()); });
-    container.appendChild(row);
+    removeBtn.addEventListener('click', () => { wrap.remove(); onUpdate(collect()); });
+
+    testBtn.addEventListener('click', async () => {
+      const varName = inputs[0].value.trim();
+      const fromVal = sel.value;
+      const exprVal = inputs[1].value.trim();
+
+      const node = currentGraph.nodes.find(n => n.id === selectedNodeId);
+      if (!node) return;
+
+      let resObj = lastRunResults[node.id];
+      if (!resObj) {
+        if (node.type === 'request' && node.request && node.request.url) {
+          testBtn.textContent = '…';
+          testBtn.disabled = true;
+          previewEl.style.display = 'block';
+          previewEl.className = 'insp-extract-preview';
+          previewEl.style.color = 'var(--text-dim)';
+          previewEl.textContent = 'Sending test request to fetch response…';
+          await testCurrentNodeRequest(node, false);
+          testBtn.textContent = 'Test';
+          testBtn.disabled = false;
+          resObj = lastRunResults[node.id];
+        }
+      }
+
+      if (!resObj) {
+        previewEl.style.display = 'block';
+        previewEl.className = 'insp-extract-preview r-fail';
+        previewEl.textContent = '⚠ No response available. Click "▶ Test" on this node or run the flow first.';
+        return;
+      }
+
+      const evalRes = evaluateExtractRule({ var: varName, from: fromVal, expr: exprVal }, resObj);
+      previewEl.style.display = 'block';
+      if (evalRes.ok) {
+        previewEl.className = 'insp-extract-preview r-ok';
+        previewEl.textContent = `✓ ${varName || 'value'} = ${JSON.stringify(evalRes.value)}`;
+      } else {
+        previewEl.className = 'insp-extract-preview r-fail';
+        previewEl.textContent = `⚠ ${evalRes.error || evalRes.message || 'No match'}`;
+      }
+    });
+
+    container.appendChild(wrap);
   }
+
   function collect() {
     const out = [];
-    container.querySelectorAll('.insp-row').forEach(row => {
-      const inputs = row.querySelectorAll('input');
-      const sel = row.querySelector('select');
+    container.querySelectorAll('.insp-extract-item').forEach(wrap => {
+      const inputs = wrap.querySelectorAll('input');
+      const sel = wrap.querySelector('select');
       const v = inputs[0].value.trim();
       if (!v) return;
       out.push({ var: v, from: sel.value, expr: inputs[1].value });
@@ -757,14 +984,19 @@ function buildExtractEditor(container, rules, onUpdate) {
 // ── Inspector rendering ──────────────────────────────────────────────────────
 
 function renderInspector() {
-  const insp = document.getElementById('inspector');
+  const content = document.getElementById('inspector-content') || document.getElementById('inspector');
+  const titleEl = document.getElementById('insp-header-title');
   const node = currentGraph.nodes.find(n => n.id === selectedNodeId);
   if (!node) {
-    insp.innerHTML = '<div class="inspector-empty">Select a node to edit it.</div>';
+    if (titleEl) titleEl.textContent = 'Properties';
+    content.innerHTML = '<div class="inspector-empty">Select a node to edit it.</div>';
     return;
   }
-  if (node.type === 'request') renderRequestInspector(insp, node);
-  else renderSetvarInspector(insp, node);
+  const typeLabel = node.type === 'request' ? 'Request' : (node.type === 'code' ? 'Code' : 'Set Variable');
+  if (titleEl) titleEl.textContent = `${typeLabel}: ${node.title || node.id}`;
+  if (node.type === 'request') renderRequestInspector(content, node);
+  else if (node.type === 'code') renderCodeInspector(content, node);
+  else renderSetvarInspector(content, node);
 }
 
 function renderRequestInspector(insp, node) {
@@ -772,19 +1004,40 @@ function renderRequestInspector(insp, node) {
   node.extract = node.extract || [];
   const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
+  const lastRun = lastRunResults[node.id];
+  let resolvedHeadersHtml = '';
+  if (lastRun && lastRun.request_headers) {
+    const lines = Object.entries(lastRun.request_headers).map(([k, v]) => `${k}: ${v}`).join('\n');
+    resolvedHeadersHtml = `
+      <div class="insp-resolved-section" style="margin-top:6px;margin-bottom:8px;">
+        <div class="insp-label" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Resolved Headers (Last Run)</span>
+          <button type="button" id="insp-view-result" style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:0;" title="Open response details">View response &rarr;</button>
+        </div>
+        <pre class="resp-dialog-headers" style="max-height:100px;font-size:11px;margin:0;">${escHtml(lines) || '(none)'}</pre>
+      </div>
+    `;
+  }
+
   insp.innerHTML = `
     <div class="insp-label">Title</div>
     <input id="insp-title" />
+    <label class="insp-checkbox-label" style="display:flex;align-items:center;gap:6px;font-size:12px;margin:8px 0 10px;cursor:pointer;color:var(--text);">
+      <input type="checkbox" id="insp-disabled" ${node.disabled ? 'checked' : ''} />
+      <span>Disable node (skip during run)</span>
+    </label>
     <div class="insp-label">Method &amp; URL</div>
     <div class="insp-row">
       <select id="insp-method" style="max-width:96px">
         ${methods.map(m => `<option value="${m}">${m}</option>`).join('')}
       </select>
       <input id="insp-url" placeholder="https://... or {{BASE}}/path" />
+      <button type="button" class="btn-small" id="insp-test-step-btn" title="Run only this node using preserved session and variables" style="flex-shrink:0;">&#9654; Run node</button>
     </div>
     <div class="insp-label">Headers</div>
     <div id="insp-headers"></div>
     <button class="btn-small insp-add-btn" id="insp-add-header">+ Header</button>
+    ${resolvedHeadersHtml}
     <div class="insp-label">Cookies</div>
     <div id="insp-cookies"></div>
     <button class="btn-small insp-add-btn" id="insp-add-cookie">+ Cookie</button>
@@ -800,6 +1053,15 @@ function renderRequestInspector(insp, node) {
   titleInput.value = node.title || '';
   titleInput.addEventListener('input', () => { node.title = titleInput.value; refreshNodeCard(node.id); });
 
+  const disInput = document.getElementById('insp-disabled');
+  if (disInput) {
+    disInput.addEventListener('change', () => {
+      node.disabled = !!disInput.checked;
+      refreshNodeCard(node.id);
+      showToast(node.disabled ? 'Node disabled (will skip during run)' : 'Node enabled', 'info');
+    });
+  }
+
   const methodSel = document.getElementById('insp-method');
   methodSel.value = node.request.method || 'GET';
   methodSel.addEventListener('change', () => { node.request.method = methodSel.value; refreshNodeCard(node.id); });
@@ -808,9 +1070,19 @@ function renderRequestInspector(insp, node) {
   urlInput.value = node.request.url || '';
   urlInput.addEventListener('input', () => { node.request.url = urlInput.value; refreshNodeCard(node.id); });
 
+  const testStepBtn = document.getElementById('insp-test-step-btn');
+  if (testStepBtn) {
+    testStepBtn.addEventListener('click', () => runSingleNode(node.id));
+  }
+
   const headersContainer = document.getElementById('insp-headers');
   buildKvEditor(headersContainer, node.request.headers, (obj) => { node.request.headers = obj; });
   document.getElementById('insp-add-header').addEventListener('click', () => headersContainer._addRow());
+
+  const viewResultBtn = document.getElementById('insp-view-result');
+  if (viewResultBtn) {
+    viewResultBtn.addEventListener('click', () => showNodeResultDialog(node.id));
+  }
 
   const cookiesContainer = document.getElementById('insp-cookies');
   buildKvEditor(cookiesContainer, node.request.cookies, (obj) => { node.request.cookies = obj; });
@@ -832,9 +1104,16 @@ function renderSetvarInspector(insp, node) {
   insp.innerHTML = `
     <div class="insp-label">Title</div>
     <input id="insp-title" />
+    <label class="insp-checkbox-label" style="display:flex;align-items:center;gap:6px;font-size:12px;margin:8px 0 10px;cursor:pointer;color:var(--text);">
+      <input type="checkbox" id="insp-disabled" ${node.disabled ? 'checked' : ''} />
+      <span>Disable node (skip during run)</span>
+    </label>
     <div class="insp-label">Variables</div>
     <div id="insp-vars"></div>
-    <button class="btn-small insp-add-btn" id="insp-add-var">+ Variable</button>
+    <div style="display:flex;gap:6px;margin-top:6px;">
+      <button class="btn-small insp-add-btn" id="insp-add-var">+ Variable</button>
+      <button type="button" class="btn-small" id="insp-run-setvar-btn" title="Run only this variable node">&#9654; Run node</button>
+    </div>
     <button class="btn-danger" id="insp-delete-node" style="margin-top:16px;width:100%">Delete node</button>
   `;
 
@@ -842,9 +1121,173 @@ function renderSetvarInspector(insp, node) {
   titleInput.value = node.title || '';
   titleInput.addEventListener('input', () => { node.title = titleInput.value; refreshNodeCard(node.id); });
 
+  const disInput = document.getElementById('insp-disabled');
+  if (disInput) {
+    disInput.addEventListener('change', () => {
+      node.disabled = !!disInput.checked;
+      refreshNodeCard(node.id);
+      showToast(node.disabled ? 'Node disabled (will skip during run)' : 'Node enabled', 'info');
+    });
+  }
+
   const varsContainer = document.getElementById('insp-vars');
   buildVarListEditor(varsContainer, node.vars, (list) => { node.vars = list; refreshNodeCard(node.id); });
   document.getElementById('insp-add-var').addEventListener('click', () => varsContainer._addRow());
+
+  const runSetvarBtn = document.getElementById('insp-run-setvar-btn');
+  if (runSetvarBtn) {
+    runSetvarBtn.addEventListener('click', () => runSingleNode(node.id));
+  }
+
+  document.getElementById('insp-delete-node').addEventListener('click', () => deleteNode(node.id));
+}
+
+function formatCodeNodeVariablesText(lastRun, nodeCode) {
+  if (!lastRun || !lastRun.vars || !Object.keys(lastRun.vars).length) {
+    return '(no variables in scope)';
+  }
+
+  // Determine modified variables: prefer explicit modified_vars from backend,
+  // or fallback to detecting variable names that appear in the node's code.
+  let modifiedVars = lastRun.modified_vars;
+  if (!modifiedVars) {
+    modifiedVars = {};
+    const code = nodeCode || '';
+    for (const [k, v] of Object.entries(lastRun.vars)) {
+      if (code.includes(k)) {
+        modifiedVars[k] = v;
+      }
+    }
+  }
+
+  const modEntries = Object.entries(modifiedVars);
+  const allKeys = Object.keys(lastRun.vars);
+  const unmodifiedKeys = allKeys.filter(k => !(k in modifiedVars));
+
+  const lines = [];
+  if (modEntries.length) {
+    lines.push(...modEntries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`));
+  } else {
+    lines.push('(no variables modified in this node)');
+  }
+
+  if (unmodifiedKeys.length) {
+    lines.push('');
+    lines.push('# In scope (unmodified, values hidden):');
+    lines.push('# ' + unmodifiedKeys.join(', '));
+  }
+
+  return lines.join('\n');
+}
+
+function renderCodeInspector(insp, node) {
+  node.code = node.code || `# Write a complete Python script or snippet\n# Available: variables, headers, cookies, body, status, json_data, response\n# Full imports allowed: import json, re, math, base64, hashlib, requests, etc.\n\nimport json\n\nif json_data:\n    variables['TOKEN'] = json_data.get('token', '')\n    print(f"Extracted token: {variables['TOKEN']}")\n`;
+
+  const lastRun = lastRunResults[node.id];
+  let runOutputHtml = '';
+  if (lastRun) {
+    if (lastRun.error) {
+      runOutputHtml += `
+        <div class="insp-label" style="color:var(--red);">Error</div>
+        <pre class="resp-dialog-body" style="color:var(--red);max-height:160px;font-size:11px;margin-bottom:8px;white-space:pre-wrap;">${escHtml(lastRun.error)}</pre>
+      `;
+    }
+    if (lastRun.output) {
+      runOutputHtml += `
+        <div class="insp-label">Output / Logs</div>
+        <pre class="resp-dialog-body" style="max-height:160px;font-size:11px;margin-bottom:8px;white-space:pre-wrap;">${escHtml(lastRun.output)}</pre>
+      `;
+    }
+    if (lastRun.vars && Object.keys(lastRun.vars).length) {
+      const varText = formatCodeNodeVariablesText(lastRun, node.code);
+      runOutputHtml += `
+        <div class="insp-label">Variables in scope</div>
+        <pre class="resp-dialog-headers" style="max-height:120px;font-size:11px;margin-bottom:8px;white-space:pre-wrap;">${escHtml(varText)}</pre>
+      `;
+    }
+  }
+
+  insp.innerHTML = `
+    <div class="insp-label">Title</div>
+    <input id="insp-title" />
+    <label class="insp-checkbox-label" style="display:flex;align-items:center;gap:6px;font-size:12px;margin:8px 0 10px;cursor:pointer;color:var(--text);">
+      <input type="checkbox" id="insp-disabled" ${node.disabled ? 'checked' : ''} />
+      <span>Disable node (skip during run)</span>
+    </label>
+    <div class="insp-code-hint">
+      <strong>Write full Python scripts or functions:</strong><br/>
+      &bull; <code>import json</code>, <code>re</code>, <code>base64</code>, <code>hashlib</code>, <code>requests</code>, etc.<br/>
+      &bull; Injected: <code>variables</code> (dict), <code>headers</code>, <code>cookies</code>, <code>body</code>, <code>status</code>, <code>json_data</code>, <code>response</code><br/>
+      &bull; Set vars via: <code>variables['KEY'] = val</code>, <code>result = {'KEY': val}</code>, or <code>return {'KEY': val}</code>
+    </div>
+    <div class="insp-label" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>Python Code</span>
+      <button type="button" class="btn-small" id="insp-run-code-btn" title="Run this code using preserved session and variables">&#9654; Run node</button>
+    </div>
+    <textarea class="insp-code-editor" id="insp-code" spellcheck="false" placeholder="# Complete python file or snippet&#10;import json&#10;..."></textarea>
+    ${runOutputHtml}
+    <button class="btn-danger" id="insp-delete-node" style="margin-top:16px;width:100%">Delete node</button>
+  `;
+
+  const titleInput = document.getElementById('insp-title');
+  titleInput.value = node.title || '';
+  titleInput.addEventListener('input', () => { node.title = titleInput.value; refreshNodeCard(node.id); });
+
+  const disInput = document.getElementById('insp-disabled');
+  if (disInput) {
+    disInput.addEventListener('change', () => {
+      node.disabled = !!disInput.checked;
+      refreshNodeCard(node.id);
+      showToast(node.disabled ? 'Node disabled (will skip during run)' : 'Node enabled', 'info');
+    });
+  }
+
+  const codeArea = document.getElementById('insp-code');
+  codeArea.value = node.code || '';
+  codeArea.addEventListener('input', () => {
+    node.code = codeArea.value;
+    refreshNodeCard(node.id);
+  });
+  codeArea.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = codeArea.selectionStart;
+      const end = codeArea.selectionEnd;
+      const val = codeArea.value;
+      if (e.shiftKey) {
+        // Shift+Tab: dedent selected block
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const lineEnd = val.indexOf('\n', end);
+        const effectiveEnd = lineEnd === -1 ? val.length : lineEnd;
+        const selectedBlock = val.substring(lineStart, effectiveEnd);
+        const dedented = selectedBlock.split('\n').map(line => line.replace(/^ {1,4}/, '')).join('\n');
+        codeArea.value = val.substring(0, lineStart) + dedented + val.substring(effectiveEnd);
+        codeArea.selectionStart = lineStart;
+        codeArea.selectionEnd = lineStart + dedented.length;
+      } else if (start !== end && val.substring(start, end).includes('\n')) {
+        // Multi-line indent
+        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+        const lineEnd = val.indexOf('\n', end);
+        const effectiveEnd = lineEnd === -1 ? val.length : lineEnd;
+        const selectedBlock = val.substring(lineStart, effectiveEnd);
+        const indented = selectedBlock.split('\n').map(line => '    ' + line).join('\n');
+        codeArea.value = val.substring(0, lineStart) + indented + val.substring(effectiveEnd);
+        codeArea.selectionStart = lineStart;
+        codeArea.selectionEnd = lineStart + indented.length;
+      } else {
+        // Single cursor or single line indent
+        codeArea.value = val.substring(0, start) + '    ' + val.substring(end);
+        codeArea.selectionStart = codeArea.selectionEnd = start + 4;
+      }
+      node.code = codeArea.value;
+      refreshNodeCard(node.id);
+    }
+  });
+
+  const runCodeBtn = document.getElementById('insp-run-code-btn');
+  if (runCodeBtn) {
+    runCodeBtn.addEventListener('click', () => runSingleNode(node.id));
+  }
 
   document.getElementById('insp-delete-node').addEventListener('click', () => deleteNode(node.id));
 }
@@ -874,7 +1317,10 @@ function applyNodeResult(r) {
   }
 
   let tagText, tagClass;
-  if (r.type === 'setvar') { tagText = 'VAR'; tagClass = 'r-tag-var'; }
+  if (r.stopped) { tagText = 'STOP'; tagClass = 'r-tag-fail'; }
+  else if (r.skipped || r.disabled) { tagText = 'SKIP'; tagClass = 'r-tag-skip'; }
+  else if (r.type === 'code') { tagText = r.ok ? 'CODE' : 'ERR'; tagClass = r.ok ? 'r-tag-code' : 'r-tag-fail'; }
+  else if (r.type === 'setvar') { tagText = 'VAR'; tagClass = 'r-tag-var'; }
   else if (r.error) { tagText = 'ERR'; tagClass = 'r-tag-fail'; }
   else { tagText = String(r.status); tagClass = r.ok ? 'r-tag-ok' : 'r-tag-fail'; }
 
@@ -886,6 +1332,9 @@ function applyNodeResult(r) {
   }
 
   lastRunResults[r.id] = r;
+  if (selectedNodeId === r.id && !document.querySelector('#inspector input:focus, #inspector textarea:focus')) {
+    renderInspector();
+  }
 }
 
 function markNodeRunning(nodeId) {
@@ -939,15 +1388,66 @@ function showNodeResultDialog(nodeId) {
   let bodyHtml;
   let saveButtonHtml = '';
   let saveInfo = null;
-  if (result.type === 'setvar') {
+  if (result.stopped) {
+    bodyHtml = `<div class="insp-label">Status</div><pre class="resp-dialog-body">Execution was aborted by Emergency Stop.</pre>`;
+  } else if (result.skipped || result.disabled) {
+    bodyHtml = `<div class="insp-label">Status</div><pre class="resp-dialog-body">This node was disabled and skipped during execution.</pre>`;
+  } else if (result.type === 'code') {
+    let out = '';
+    if (result.error) {
+      out += `<div class="insp-label" style="color:var(--red);">Error</div><pre class="resp-dialog-body" style="color:var(--red);">${escHtml(result.error)}</pre>`;
+    }
+    if (result.output) {
+      out += `<div class="insp-label">Output / Logs</div><pre class="resp-dialog-body">${escHtml(result.output)}</pre>`;
+    }
+    const varText = formatCodeNodeVariablesText(result, node ? node.code : '');
+    out += `<div class="insp-label">Variables in scope</div><pre class="resp-dialog-headers" style="white-space:pre-wrap;">${escHtml(varText)}</pre>`;
+    bodyHtml = out;
+  } else if (result.type === 'setvar') {
     bodyHtml = `<div class="insp-label">Variables set</div><pre class="resp-dialog-body">${escHtml(JSON.stringify(result.vars || {}, null, 2))}</pre>`;
   } else if (result.error) {
-    bodyHtml = `<div class="insp-label">Error</div><pre class="resp-dialog-body">${escHtml(result.error)}</pre>`;
+    const reqMethod = result.request_method || (node && node.request && node.request.method) || 'GET';
+    const reqUrl = result.request_url || (node && node.request && node.request.url) || '';
+    const reqHeaders = result.request_headers || {};
+    const reqHeaderLines = Object.entries(reqHeaders).map(([k, v]) => `${k}: ${v}`).join('\n');
+    bodyHtml = `
+      ${reqUrl ? `
+        <div class="insp-label">Request</div>
+        <pre class="resp-dialog-headers">${escHtml(reqMethod)} ${escHtml(reqUrl)}</pre>
+      ` : ''}
+      <div class="insp-label">Request Headers (Resolved)</div>
+      <pre class="resp-dialog-headers">${escHtml(reqHeaderLines) || '(none)'}</pre>
+      <div class="insp-label">Error</div>
+      <pre class="resp-dialog-body">${escHtml(result.error)}</pre>
+    `;
   } else {
+    const reqMethod = result.request_method || (node && node.request && node.request.method) || 'GET';
+    const reqUrl = result.request_url || (node && node.request && node.request.url) || '';
+    const reqHeaders = result.request_headers || {};
+    const reqHeaderLines = Object.entries(reqHeaders).map(([k, v]) => `${k}: ${v}`).join('\n');
     const headerLines = Object.entries(result.response_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
     let bodyDisplay = result.response_body || '';
     try { bodyDisplay = JSON.stringify(JSON.parse(bodyDisplay), null, 2); } catch (_) {}
+
+    let wireHtml = '';
+    if (result.actual_request_headers && Object.keys(result.actual_request_headers).length) {
+      const wireLines = Object.entries(result.actual_request_headers).map(([k, v]) => `${k}: ${v}`).join('\n');
+      wireHtml = `
+        <details class="resp-dialog-wire-details">
+          <summary>All sent headers (wire)</summary>
+          <pre class="resp-dialog-headers">${escHtml(wireLines)}</pre>
+        </details>
+      `;
+    }
+
     bodyHtml = `
+      ${reqUrl ? `
+        <div class="insp-label">Request</div>
+        <pre class="resp-dialog-headers">${escHtml(reqMethod)} ${escHtml(reqUrl)}</pre>
+      ` : ''}
+      <div class="insp-label">Request Headers (Resolved)</div>
+      <pre class="resp-dialog-headers">${escHtml(reqHeaderLines) || '(none)'}</pre>
+      ${wireHtml}
       <div class="insp-label">Response Headers</div>
       <pre class="resp-dialog-headers">${escHtml(headerLines) || '(none)'}</pre>
       <div class="insp-label">Response Body</div>
@@ -959,16 +1459,21 @@ function showNodeResultDialog(nodeId) {
     const contentType = ctKey ? result.response_headers[ctKey] : '';
     const contentDisposition = cdKey ? result.response_headers[cdKey] : '';
     if (result.response_body_b64 && isDownloadableContentType(contentType, contentDisposition)) {
-      const reqUrl = (node && node.request && node.request.url) || '';
       const filename = filenameFromResponse(reqUrl, contentType, contentDisposition);
       saveInfo = { b64: result.response_body_b64, contentType, filename };
       saveButtonHtml = `<button class="btn-small resp-dialog-save" id="resp-dialog-save-btn" title="Save response body to a file">💾 Save file</button>`;
     }
   }
 
-  const statusBadge = result.type === 'request'
-    ? (result.error ? 'Error' : (result.status + ' ' + (result.reason || '')))
-    : 'Set Variable';
+  const statusBadge = result.stopped
+    ? 'Stopped'
+    : ((result.skipped || result.disabled)
+      ? 'Skipped (Disabled)'
+      : (result.type === 'code'
+        ? (result.error ? 'Code Error' : 'Code OK')
+        : (result.type === 'request'
+          ? (result.error ? 'Error' : (result.status + ' ' + (result.reason || '')))
+          : 'Set Variable')));
 
   backdrop.innerHTML = `
     <div class="dialog dialog-auth resp-dialog">
@@ -1073,11 +1578,286 @@ async function loadRunIntoCanvas(runId) {
   showToast('Loaded run from ' + formatServerTimestamp(run.started_at), 'info');
 }
 
+// ── Preserved session & partial/targeted runs ──────────────────────────────
+
+function decodeBase64ToUtf8(b64) {
+  if (!b64 || typeof b64 !== 'string') return null;
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function collectPreservedSessionState(targetNodeId) {
+  const vars = {};
+  const cookies = {};
+  const headers = {};
+  let body = '';
+  let status = 0;
+
+  // If a target node is specified, find its immediate predecessor or closest upstream node
+  let preferredRes = null;
+  if (targetNodeId && currentGraph && Array.isArray(currentGraph.edges)) {
+    const visited = new Set();
+    const queue = [targetNodeId];
+    while (queue.length > 0 && !preferredRes) {
+      const curId = queue.shift();
+      const inEdges = currentGraph.edges.filter(e => e.to === curId);
+      for (const e of inEdges) {
+        if (!visited.has(e.from)) {
+          visited.add(e.from);
+          const r = lastRunResults[e.from];
+          if (r && (r.response_body || r.response_body_b64 || r.type === 'request')) {
+            preferredRes = r;
+            break;
+          }
+          queue.push(e.from);
+        }
+      }
+    }
+  }
+
+  // 1. Variables accumulated from prior runs
+  for (const res of Object.values(lastRunResults)) {
+    if (res && res.vars) Object.assign(vars, res.vars);
+  }
+
+  // 2. Body and status: prefer upstream predecessor if found, otherwise latest response
+  if (preferredRes) {
+    if (preferredRes.response_body_b64) {
+      const full = decodeBase64ToUtf8(preferredRes.response_body_b64);
+      body = (full && full.length >= (preferredRes.response_body || '').length) ? full : (preferredRes.response_body || '');
+    } else if (preferredRes.response_body) {
+      body = preferredRes.response_body;
+    }
+    if (preferredRes.status) status = preferredRes.status;
+  } else {
+    for (const res of Object.values(lastRunResults)) {
+      if (res && res.response_body_b64) {
+        const full = decodeBase64ToUtf8(res.response_body_b64);
+        body = (full && full.length >= (res.response_body || '').length) ? full : (res.response_body || '');
+      } else if (res && res.response_body) {
+        body = res.response_body;
+      }
+      if (res && res.status) status = res.status;
+    }
+  }
+
+  // 3. Cookies accumulated from session_cookies or response_cookies
+  for (const res of Object.values(lastRunResults)) {
+    if (res && res.session_cookies) {
+      Object.assign(cookies, res.session_cookies);
+    }
+    if (res && res.response_cookies) {
+      Object.assign(cookies, res.response_cookies);
+    }
+    if (res && res.response_headers) {
+      for (const [k, v] of Object.entries(res.response_headers)) {
+        if (k.toLowerCase() === 'set-cookie') {
+          const parts = String(v).split(/[,;]/);
+          for (const part of parts) {
+            const eq = part.indexOf('=');
+            if (eq > 0) {
+              const ck = part.slice(0, eq).trim();
+              const cv = part.slice(eq + 1).trim();
+              if (ck && !['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly'].includes(ck.toLowerCase())) {
+                cookies[ck] = cv;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Persistent session headers (e.g. Authorization, X-API-KEY) and response headers
+  const nonPersistent = new Set(['content-type', 'content-length', 'content-md5', 'host', 'transfer-encoding']);
+  for (const res of Object.values(lastRunResults)) {
+    if (res && res.session_headers) {
+      Object.assign(headers, res.session_headers);
+    } else if (res && res.request_headers) {
+      for (const [k, v] of Object.entries(res.request_headers)) {
+        if (!nonPersistent.has(k.toLowerCase())) {
+          headers[k] = v;
+        }
+      }
+    }
+  }
+  const respHeaderSource = preferredRes || Object.values(lastRunResults).reverse().find(r => r && r.response_headers);
+  if (respHeaderSource && respHeaderSource.response_headers) {
+    Object.assign(headers, respHeaderSource.response_headers);
+  }
+
+  return { vars, cookies, headers, body, status };
+}
+
+async function runSingleNode(nodeId) {
+  if (!loggedIn) return;
+  const node = currentGraph.nodes.find(n => n.id === nodeId);
+  if (!node) return;
+
+  _flowRunning = true;
+  const runBtn = document.getElementById('run-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  if (runBtn) runBtn.classList.add('hidden');
+  if (stopBtn) stopBtn.classList.remove('hidden');
+
+  const preserved = collectPreservedSessionState(nodeId);
+  const cCount = Object.keys(preserved.cookies).length;
+  const vCount = Object.keys(preserved.vars).length;
+  showToast(`Running "${node.title || nodeId}" with preserved session (${cCount} cookies, ${vCount} vars)…`, 'info');
+
+  const payload = {
+    graph: { nodes: currentGraph.nodes, edges: currentGraph.edges },
+    vars: preserved.vars,
+    env_vars: await getEnvVarsMapAsync(),
+    initial_cookies: preserved.cookies,
+    initial_headers: preserved.headers,
+    initial_body: preserved.body,
+    initial_status: preserved.status,
+    target_node_id: nodeId,
+    flow_id: currentFlowId,
+    flow_name: currentFlowName,
+    use_proxy: document.getElementById('opt-proxy').checked,
+    proxy_url: _settings.proxy_url || '',
+    proxy_user: _settings.proxy_user || '',
+    proxy_pass: _settings.proxy_pass || '',
+    use_ntlm: document.getElementById('opt-ntlm').checked,
+    ntlm_user: localStorage.getItem('curlix:auth-ntid') || '',
+    ntlm_pass: localStorage.getItem('curlix:auth-password') || '',
+    use_kerberos: document.getElementById('opt-kerberos').checked,
+  };
+
+  markNodeRunning(nodeId);
+  try {
+    const streamed = await runFlowRealtime(payload);
+    if (!streamed && _flowRunning) await runFlowFallback(payload);
+    const res = lastRunResults[nodeId];
+    if (res) {
+      showToast(`Node "${node.title || nodeId}" finished: ${res.ok ? 'OK' : 'FAIL'} ${res.status || ''}`, res.ok ? 'success' : 'error');
+    }
+  } catch (err) {
+    showToast('Failed to run node: ' + err.message, 'error');
+  } finally {
+    _flowRunning = false;
+    _currentFlowWs = null;
+    _currentFlowAbort = null;
+    if (stopBtn) stopBtn.classList.add('hidden');
+    if (runBtn) {
+      runBtn.classList.remove('hidden');
+      runBtn.disabled = false;
+      runBtn.innerHTML = '&#9654; Run';
+    }
+    const el = document.getElementById('node-' + nodeId);
+    if (el) el.classList.remove('node-running');
+    if (selectedNodeId === nodeId) renderInspector();
+  }
+}
+
+async function runFlowFromNode(nodeId) {
+  if (!loggedIn) return;
+  const node = currentGraph.nodes.find(n => n.id === nodeId);
+  if (!node) return;
+
+  const preserved = collectPreservedSessionState(nodeId);
+  const cCount = Object.keys(preserved.cookies).length;
+  showToast(`Running from "${node.title || nodeId}" with preserved session (${cCount} cookies)…`, 'info');
+
+  const payload = {
+    graph: { nodes: currentGraph.nodes, edges: currentGraph.edges },
+    vars: preserved.vars,
+    env_vars: await getEnvVarsMapAsync(),
+    initial_cookies: preserved.cookies,
+    initial_headers: preserved.headers,
+    initial_body: preserved.body,
+    initial_status: preserved.status,
+    start_node_id: nodeId,
+    flow_id: currentFlowId,
+    flow_name: currentFlowName,
+    use_proxy: document.getElementById('opt-proxy').checked,
+    proxy_url: _settings.proxy_url || '',
+    proxy_user: _settings.proxy_user || '',
+    proxy_pass: _settings.proxy_pass || '',
+    use_ntlm: document.getElementById('opt-ntlm').checked,
+    ntlm_user: localStorage.getItem('curlix:auth-ntid') || '',
+    ntlm_pass: localStorage.getItem('curlix:auth-password') || '',
+    use_kerberos: document.getElementById('opt-kerberos').checked,
+  };
+
+  _flowRunning = true;
+  const runBtn = document.getElementById('run-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  if (runBtn) runBtn.classList.add('hidden');
+  if (stopBtn) stopBtn.classList.remove('hidden');
+
+  try {
+    const streamed = await runFlowRealtime(payload);
+    if (!streamed && _flowRunning) await runFlowFallback(payload);
+  } catch (err) {
+    if (_flowRunning) showToast('Run failed: ' + err.message, 'error');
+  } finally {
+    _flowRunning = false;
+    _currentFlowWs = null;
+    _currentFlowAbort = null;
+    if (stopBtn) stopBtn.classList.add('hidden');
+    if (runBtn) {
+      runBtn.classList.remove('hidden');
+      runBtn.disabled = false;
+      runBtn.innerHTML = '&#9654; Run';
+    }
+  }
+}
+
+let _currentFlowWs = null;
+let _currentFlowAbort = null;
+let _flowRunning = false;
+
+async function stopFlow() {
+  if (!_flowRunning) return;
+  _flowRunning = false;
+  showToast('Emergency stop requested — halting flow…', 'error');
+
+  if (_currentFlowWs) {
+    try {
+      _currentFlowWs.send(JSON.stringify({ action: 'stop' }));
+      _currentFlowWs.close(1000, 'User stopped');
+    } catch (_) {}
+    _currentFlowWs = null;
+  }
+  if (_currentFlowAbort) {
+    try { _currentFlowAbort.abort(); } catch (_) {}
+    _currentFlowAbort = null;
+  }
+
+  const stopUrl = currentFlowId ? ('/api/flows/' + currentFlowId + '/stop') : '/api/flows/stop';
+  apiFetch(stopUrl, { method: 'POST' }).catch(() => {});
+
+  document.querySelectorAll('.flow-node.node-running').forEach(el => {
+    el.classList.remove('node-running');
+    el.classList.add('node-fail');
+  });
+
+  const runBtn = document.getElementById('run-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  if (stopBtn) stopBtn.classList.add('hidden');
+  if (runBtn) {
+    runBtn.classList.remove('hidden');
+    runBtn.disabled = false;
+    runBtn.innerHTML = '&#9654; Run';
+  }
+}
+
 async function runFlow() {
   if (!loggedIn) return;
-  const btn = document.getElementById('run-btn');
-  btn.disabled = true;
-  btn.textContent = 'Running…';
+  _flowRunning = true;
+  const runBtn = document.getElementById('run-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  if (runBtn) runBtn.classList.add('hidden');
+  if (stopBtn) stopBtn.classList.remove('hidden');
   clearNodeStatusClasses();
   lastRunResults = {};
 
@@ -1099,12 +1879,19 @@ async function runFlow() {
 
   try {
     const streamed = await runFlowRealtime(payload);
-    if (!streamed) await runFlowFallback(payload);
+    if (!streamed && _flowRunning) await runFlowFallback(payload);
   } catch (e) {
-    showToast('Run failed: ' + e.message, 'error');
+    if (_flowRunning) showToast('Run failed: ' + e.message, 'error');
   } finally {
-    btn.disabled = false;
-    btn.innerHTML = '&#9654; Run';
+    _flowRunning = false;
+    _currentFlowWs = null;
+    _currentFlowAbort = null;
+    if (stopBtn) stopBtn.classList.add('hidden');
+    if (runBtn) {
+      runBtn.classList.remove('hidden');
+      runBtn.disabled = false;
+      runBtn.innerHTML = '&#9654; Run';
+    }
   }
 }
 
@@ -1118,12 +1905,16 @@ function runFlowRealtime(payload) {
   return new Promise(resolve => {
     let settled = false;
     let connected = false;
-    const finish = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+    const finish = (ok) => {
+      _currentFlowWs = null;
+      if (!settled) { settled = true; resolve(ok); }
+    };
 
     let ws;
     try {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(proto + '//' + location.host + '/api/flows/run-ws');
+      _currentFlowWs = ws;
     } catch (e) {
       finish(false);
       return;
@@ -1140,6 +1931,7 @@ function runFlowRealtime(payload) {
     });
 
     ws.addEventListener('message', ev => {
+      if (!_flowRunning) return;
       let evt;
       try { evt = JSON.parse(ev.data); } catch (e) { return; }
       if (evt.event === 'node_start') {
@@ -1162,13 +1954,21 @@ function runFlowRealtime(payload) {
 // HTTP fallback (no WebSocket support/available): run the flow in one shot,
 // then replay the results sequentially onto the canvas.
 async function runFlowFallback(payload) {
-  const r = await apiFetch('/api/flows/run', { method: 'POST', body: JSON.stringify(payload) });
+  _currentFlowAbort = new AbortController();
+  const r = await fetch('/api/flows/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: _currentFlowAbort.signal,
+  });
   if (!r.ok) {
     const detail = await r.text();
     throw new Error(detail);
   }
   const data = await r.json();
-  await animateRunResults(data.results || []);
+  if (_flowRunning) {
+    await animateRunResults(data.results || []);
+  }
 }
 
 // ── Export / Import ────────────────────────────────────────────────────────
@@ -1226,3 +2026,177 @@ function importFlows() {
   };
   input.click();
 }
+
+// ── Resizable & Undockable Property Inspector ───────────────────────────────
+
+let _isUndocked = false;
+
+function initInspectorDockAndResize() {
+  const inspector = document.getElementById('inspector');
+  const resizer = document.getElementById('inspector-resizer');
+  const dockBtn = document.getElementById('insp-dock-toggle-btn');
+  const closeBtn = document.getElementById('insp-close-btn');
+  const headerBar = document.getElementById('insp-header-bar');
+  if (!inspector || !resizer) return;
+
+  // 1. Restore saved width
+  const savedWidth = localStorage.getItem('curlix:flow-insp-width');
+  if (savedWidth && Number(savedWidth) >= 260) {
+    inspector.style.width = savedWidth + 'px';
+  }
+
+  // 2. Restore undocked state
+  const savedUndocked = localStorage.getItem('curlix:flow-insp-undocked') === '1';
+  if (savedUndocked) {
+    setInspectorUndocked(true, false);
+    const savedPos = localStorage.getItem('curlix:flow-insp-pos');
+    if (savedPos) {
+      try {
+        const p = JSON.parse(savedPos);
+        if (p.x !== undefined && p.y !== undefined) {
+          inspector.style.left = Math.max(10, Math.min(window.innerWidth - 100, p.x)) + 'px';
+          inspector.style.top = Math.max(10, Math.min(window.innerHeight - 100, p.y)) + 'px';
+          inspector.style.right = 'auto';
+        }
+      } catch (_) {}
+    }
+    const savedH = localStorage.getItem('curlix:flow-insp-height');
+    if (savedH) inspector.style.height = savedH + 'px';
+  }
+
+  // 3. Resizer dragging (when docked)
+  let isResizing = false;
+  let startX, startWidth;
+
+  resizer.addEventListener('mousedown', (e) => {
+    if (_isUndocked) return;
+    isResizing = true;
+    startX = e.clientX;
+    startWidth = inspector.getBoundingClientRect().width;
+    resizer.classList.add('resizing');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (ev) => {
+      if (!isResizing) return;
+      const dx = startX - ev.clientX;
+      const newWidth = Math.max(260, Math.min(window.innerWidth * 0.8, startWidth + dx));
+      inspector.style.width = newWidth + 'px';
+    };
+
+    const onMouseUp = () => {
+      if (!isResizing) return;
+      isResizing = false;
+      resizer.classList.remove('resizing');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      localStorage.setItem('curlix:flow-insp-width', String(inspector.offsetWidth));
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  });
+
+  // 4. Dock / Undock toggle
+  if (dockBtn) {
+    dockBtn.addEventListener('click', () => {
+      setInspectorUndocked(!_isUndocked);
+    });
+  }
+
+  // 5. Close button
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => {
+      selectNode(null);
+    });
+  }
+
+  // 6. Window dragging (when undocked)
+  if (headerBar) {
+    let isDraggingWin = false;
+    let dragOffsetX = 0, dragOffsetY = 0;
+
+    headerBar.addEventListener('mousedown', (e) => {
+      if (!_isUndocked) return;
+      if (e.target.closest('.insp-header-btn')) return;
+      isDraggingWin = true;
+      const rect = inspector.getBoundingClientRect();
+      dragOffsetX = e.clientX - rect.left;
+      dragOffsetY = e.clientY - rect.top;
+
+      const onWinMouseMove = (ev) => {
+        if (!isDraggingWin) return;
+        const newLeft = Math.max(0, Math.min(window.innerWidth - 80, ev.clientX - dragOffsetX));
+        const newTop = Math.max(0, Math.min(window.innerHeight - 60, ev.clientY - dragOffsetY));
+        inspector.style.left = newLeft + 'px';
+        inspector.style.top = newTop + 'px';
+        inspector.style.right = 'auto';
+      };
+
+      const onWinMouseUp = () => {
+        if (!isDraggingWin) return;
+        isDraggingWin = false;
+        document.removeEventListener('mousemove', onWinMouseMove);
+        document.removeEventListener('mouseup', onWinMouseUp);
+        localStorage.setItem('curlix:flow-insp-pos', JSON.stringify({
+          x: parseInt(inspector.style.left, 10),
+          y: parseInt(inspector.style.top, 10),
+        }));
+      };
+
+      document.addEventListener('mousemove', onWinMouseMove);
+      document.addEventListener('mouseup', onWinMouseUp);
+    });
+  }
+
+  // 7. Track resize in undocked mode to save size
+  new ResizeObserver(() => {
+    if (_isUndocked && inspector.offsetHeight > 100) {
+      localStorage.setItem('curlix:flow-insp-width', String(inspector.offsetWidth));
+      localStorage.setItem('curlix:flow-insp-height', String(inspector.offsetHeight));
+    }
+  }).observe(inspector);
+}
+
+function setInspectorUndocked(undocked, showNotification = true) {
+  _isUndocked = undocked;
+  const inspector = document.getElementById('inspector');
+  const resizer = document.getElementById('inspector-resizer');
+  const dockBtn = document.getElementById('insp-dock-toggle-btn');
+  if (!inspector) return;
+
+  if (undocked) {
+    inspector.classList.add('undocked');
+    if (resizer) resizer.classList.add('hidden');
+    if (dockBtn) {
+      dockBtn.innerHTML = '&#x2199;';
+      dockBtn.title = 'Dock to sidebar';
+    }
+    if (!inspector.style.left && !inspector.style.top) {
+      inspector.style.top = '95px';
+      inspector.style.right = '35px';
+      inspector.style.left = 'auto';
+    }
+    localStorage.setItem('curlix:flow-insp-undocked', '1');
+    if (showNotification) showToast('Inspector undocked — drag header to move, edge to resize', 'info');
+  } else {
+    inspector.classList.remove('undocked');
+    inspector.style.left = '';
+    inspector.style.top = '';
+    inspector.style.right = '';
+    inspector.style.height = '';
+    const savedW = localStorage.getItem('curlix:flow-insp-width');
+    inspector.style.width = (savedW && Number(savedW) >= 260) ? (savedW + 'px') : '360px';
+    if (resizer) resizer.classList.remove('hidden');
+    if (dockBtn) {
+      dockBtn.innerHTML = '&#x29c9;';
+      dockBtn.title = 'Undock into floating window';
+    }
+    localStorage.setItem('curlix:flow-insp-undocked', '0');
+    if (showNotification) showToast('Inspector docked to sidebar', 'info');
+  }
+}
+
+initInspectorDockAndResize();

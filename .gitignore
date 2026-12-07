@@ -12,3 +12,4 @@ CLAUDE.md
 gettoken.py
 .claude
 curlix.db
+*.log

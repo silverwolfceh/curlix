@@ -437,36 +437,84 @@ main {
   user-select: none;
 }
 
-.req-option-label input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.req-option-label:has(input:checked) { color: var(--accent); }
-
-/* Request line */
-.request-line {
+/* Request URL bar (pill style) */
+.request-url-bar {
   display: flex;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.request-line select {
+  align-items: center;
+  margin-bottom: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 4px;
+}
+
+.request-url-bar .method-sel {
+  background: transparent;
+  border: none;
   color: var(--yellow);
   font-weight: 600;
   font-size: 13px;
-  padding: 8px 10px;
-  border-radius: var(--radius);
+  padding: 6px 8px 6px 12px;
   cursor: pointer;
-  min-width: 90px;
+  outline: none;
+  min-width: 80px;
 }
 
-.request-line input {
+.request-url-bar .url-input {
   flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 14px;
+  font-family: var(--font);
+  outline: none;
+}
+.request-url-bar .url-input:focus {
+  border: none;
+}
+
+.request-url-bar .btn-primary,
+.request-url-bar .btn-small {
+  border-radius: 16px;
+  padding: 6px 14px;
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+/* Option toggles under URL */
+.req-options-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding-left: 12px;
+}
+
+.opt-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s;
+}
+.opt-toggle-btn:hover {
+  background: var(--border);
+}
+.opt-toggle-btn input[type="checkbox"] {
+  display: none;
+}
+.opt-toggle-btn:has(input:checked) {
+  background: rgba(64, 190, 110, 0.15);
+  border-color: rgba(64, 190, 110, 0.3);
+  color: var(--green);
 }
 
 /* Inputs & textareas */
@@ -539,6 +587,25 @@ textarea {
 }
 
 .btn-small:hover { background: #4a4d55; }
+
+/* Grouped button classes */
+.flow-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.flow-btn-group .btn-small {
+  border-radius: 0;
+  margin: 0;
+}
+.flow-btn-group .btn-rounded-left {
+  border-top-left-radius: var(--radius);
+  border-bottom-left-radius: var(--radius);
+}
+.flow-btn-group .btn-rounded-right {
+  border-top-right-radius: var(--radius);
+  border-bottom-right-radius: var(--radius);
+}
 
 /* Section labels */
 .section-label {
@@ -1119,7 +1186,25 @@ textarea {
   background: var(--accent);
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
   animation: toast-in 0.2s ease;
-  max-width: 350px;
+  max-width: 400px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.toast-action-btn {
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  color: #fff;
+  border-radius: var(--radius);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toast-action-btn:hover {
+  background: rgba(255, 255, 255, 0.38);
 }
 .toast-success { background: var(--green); }
 .toast-error   { background: var(--red); }
@@ -1127,6 +1212,15 @@ textarea {
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(10px); }
   to   { opacity: 1; transform: translateY(0); }
+}
+
+.btn-flow-send {
+  color: var(--accent);
+  font-weight: 600;
+}
+.btn-flow-send:hover {
+  background: var(--surface);
+  color: var(--accent-hover);
 }
 
 /* ── Admin button ──────────────────────────────────────────────────────────── */
@@ -1272,14 +1366,17 @@ textarea {
     padding: 12px;
   }
 
-  .request-line {
+  .request-url-bar {
     flex-wrap: wrap;
+    border-radius: var(--radius);
+    padding: 6px;
+    gap: 6px;
   }
-  .request-line select { min-width: 70px; }
-  .request-line input { min-width: 100%; order: 3; }
-  .request-line .btn-primary { order: 2; }
+  .request-url-bar .method-sel { min-width: 70px; padding: 4px; }
+  .request-url-bar .url-input { min-width: 100%; order: 3; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius); }
+  .request-url-bar .btn-primary, .request-url-bar .btn-small { order: 2; margin: 0; }
 
-  .req-options { flex-wrap: wrap; gap: 12px; }
+  .req-options-bar { flex-wrap: wrap; gap: 8px; padding-left: 0; }
 
   .header-row { flex-wrap: wrap; }
   .header-row input { min-width: calc(50% - 12px); }

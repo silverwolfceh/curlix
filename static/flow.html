@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Curlix - Flows</title>
   <link rel="icon" type="image/png" href="favicon.png?v=2" />
-  <link rel="stylesheet" href="style.css?v=23" />
-  <link rel="stylesheet" href="flow.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=24" />
+  <link rel="stylesheet" href="flow.css?v=15" />
 </head>
 <body>
   <header>
@@ -29,8 +29,11 @@
   </header>
 
   <div class="flow-toolbar">
-    <button class="btn-small" onclick="addNode('request')">+ Request node</button>
-    <button class="btn-small" onclick="addNode('setvar')">+ Set Variable node</button>
+    <div class="flow-btn-group">
+      <button class="btn-small btn-node-request btn-rounded-left" onclick="addNode('request')">+ Request node</button>
+      <button class="btn-small btn-node-setvar btn-rounded-none" onclick="addNode('setvar')">+ Set Variable node</button>
+      <button class="btn-small btn-node-code btn-rounded-right" onclick="addNode('code')">+ Code node</button>
+    </div>
     <span class="flow-toolbar-sep"></span>
     <label class="flow-opt"><input type="checkbox" id="opt-proxy" /> Use proxy</label>
     <label class="flow-opt"><input type="checkbox" id="opt-ntlm" /> NTLM</label>
@@ -38,6 +41,7 @@
     <span class="flow-toolbar-sep"></span>
     <span class="flow-hint">Drag nodes to move. Drag from a node's right dot to another node's left dot to connect. Click a connection's × to remove it.</span>
     <button class="btn-primary flow-run-btn" id="run-btn" onclick="runFlow()">&#9654; Run</button>
+    <button class="btn-danger flow-stop-btn hidden" id="stop-btn" onclick="stopFlow()" title="Emergency stop — immediately abort running flow">⏹ Stop</button>
   </div>
 
   <div class="flow-body">
@@ -51,11 +55,21 @@
         </div>
       </div>
     </div>
+    <div id="inspector-resizer" class="inspector-resizer" title="Drag to resize inspector"></div>
     <aside id="inspector" class="inspector">
-      <div class="inspector-empty">Select a node to edit it.</div>
+      <div class="insp-header-bar" id="insp-header-bar">
+        <span class="insp-header-title" id="insp-header-title">Properties</span>
+        <div class="insp-header-actions">
+          <button type="button" class="insp-header-btn" id="insp-dock-toggle-btn" title="Undock into floating window">&#x29c9;</button>
+          <button type="button" class="insp-header-btn" id="insp-close-btn" title="Close property panel">&times;</button>
+        </div>
+      </div>
+      <div id="inspector-content" class="inspector-content">
+        <div class="inspector-empty">Select a node to edit it.</div>
+      </div>
     </aside>
   </div>
 
-  <script src="flow.js?v=12"></script>
+  <script src="flow.js?v=22"></script>
 </body>
 </html>

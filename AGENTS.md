@@ -95,7 +95,7 @@ app/                 # Backend package — all features here
 
 ## Testing
 
-No test suite. Manual smoke test:
+No test suite. **Never create or run unit tests.** Manual smoke test only:
 1. Restart uvicorn after backend changes.
 2. Hard-refresh browser (Ctrl+Shift+R) after frontend changes — bump `app.js?v=N` if needed.
 3. Smoke: `GET /api/admin/check`, login, `GET /api/settings`, `GET /api/saved-requests`.
