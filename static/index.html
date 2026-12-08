@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Curlix - Capture.Rebuild.Replay</title>
-  <link rel="icon" type="image/png" href="favicon.png?v=2" />
-  <link rel="stylesheet" href="style.css?v=24" />
+  <link rel="icon" type="image/png" href="favicon.png?v=1.0" />
+  <link rel="stylesheet" href="style.css?v=1.0" />
 </head>
 <body>
   <header>
@@ -142,8 +142,100 @@
     </div>
   </div>
 
-  <script src="command-parser.js?v=4"></script>
-  <script src="app.js?v=67"></script>
+  <!-- Change password dialog -->
+  <div id="change-pw-dialog" class="dialog-backdrop hidden">
+    <div class="dialog dialog-auth">
+      <button class="dialog-close" onclick="closeChangePasswordDialog()">&times;</button>
+      <div class="dialog-title">Change Password</div>
+      <div id="change-pw-error" class="error hidden" style="margin-bottom:10px;"></div>
+      <div class="dialog-subtitle" style="margin-bottom:12px;font-size:12px;line-height:1.4;">
+        Zero-knowledge update: your environment variables will be decrypted locally and re-encrypted with your new password before saving. Passwords never touch the server.
+      </div>
+      <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Current Password</label>
+      <div class="pw-wrap" style="margin-bottom:10px;">
+        <input id="chg-old-pw" type="password" placeholder="Current password" autocomplete="current-password" style="width:100%" />
+      </div>
+      <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">New Password</label>
+      <div class="pw-wrap" style="margin-bottom:10px;">
+        <input id="chg-new-pw" type="password" placeholder="New password (min 6 chars)" autocomplete="new-password" style="width:100%" />
+      </div>
+      <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Confirm New Password</label>
+      <div class="pw-wrap" style="margin-bottom:14px;">
+        <input id="chg-confirm-pw" type="password" placeholder="Confirm new password" autocomplete="new-password" style="width:100%" />
+      </div>
+      <div class="dialog-actions">
+        <button class="btn-small" onclick="closeChangePasswordDialog()">Cancel</button>
+        <button class="btn-primary" id="change-pw-submit" onclick="doChangePasswordSubmit()">Update password</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Unlock dialog (PIN / Password with rate limiting) -->
+  <div id="unlock-dialog" class="dialog-backdrop hidden">
+    <div class="dialog dialog-auth">
+      <button class="dialog-close" onclick="closeUnlockDialog()">&times;</button>
+      <div class="dialog-title" id="unlock-dialog-title">Unlock Environment</div>
+      <div id="unlock-error" class="error hidden" style="margin-bottom:10px;"></div>
+      <div id="unlock-dialog-desc" class="dialog-subtitle" style="margin-bottom:12px;font-size:12px;line-height:1.4;">
+        Environment locked due to 5 minutes of inactivity.
+      </div>
+
+      <!-- PIN View -->
+      <div id="unlock-pin-view">
+        <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Enter Quick PIN</label>
+        <div class="pw-wrap" style="margin-bottom:12px;">
+          <input id="unlock-pin-input" type="password" maxlength="12" placeholder="4-8 digit PIN" autocomplete="off" style="width:100%;font-size:16px;letter-spacing:2px;text-align:center;" />
+        </div>
+        <div class="dialog-actions" style="margin-bottom:10px;">
+          <button class="btn-primary" id="unlock-pin-btn" onclick="doPinUnlock()" style="width:100%;">Unlock with PIN</button>
+        </div>
+        <div style="text-align:center;font-size:12px;">
+          <a href="#" onclick="switchUnlockMode('password');return false;" style="color:var(--accent);text-decoration:none;">Or unlock with account password</a>
+        </div>
+      </div>
+
+      <!-- Password View -->
+      <div id="unlock-password-view" class="hidden">
+        <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Account Password</label>
+        <div class="pw-wrap" style="margin-bottom:12px;">
+          <input id="unlock-pass-input" type="password" placeholder="Account password" autocomplete="current-password" style="width:100%" />
+        </div>
+        <div class="dialog-actions" style="margin-bottom:10px;">
+          <button class="btn-primary" id="unlock-pass-btn" onclick="doPasswordUnlock()" style="width:100%;">Unlock with Password</button>
+        </div>
+        <div id="unlock-switch-to-pin" style="text-align:center;font-size:12px;" class="hidden">
+          <a href="#" onclick="switchUnlockMode('pin');return false;" style="color:var(--accent);text-decoration:none;">Back to PIN unlock</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Setup Quick PIN dialog -->
+  <div id="setup-pin-dialog" class="dialog-backdrop hidden">
+    <div class="dialog dialog-auth">
+      <button class="dialog-close" onclick="closeSetupPinDialog()">&times;</button>
+      <div class="dialog-title" id="setup-pin-title">Setup Quick PIN</div>
+      <div id="setup-pin-error" class="error hidden" style="margin-bottom:10px;"></div>
+      <div class="dialog-subtitle" style="margin-bottom:12px;font-size:12px;line-height:1.4;">
+        Set a 4-8 digit PIN to quickly unlock your environment after 5 minutes of inactivity without having to re-enter your full account password.
+      </div>
+      <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Quick PIN (4-8 digits)</label>
+      <div class="pw-wrap" style="margin-bottom:10px;">
+        <input id="new-pin-input" type="password" maxlength="12" placeholder="4-8 digits" autocomplete="off" style="width:100%;letter-spacing:2px;text-align:center;" />
+      </div>
+      <label style="font-size:12px;display:block;margin-bottom:4px;color:var(--text-dim);">Confirm PIN</label>
+      <div class="pw-wrap" style="margin-bottom:14px;">
+        <input id="confirm-pin-input" type="password" maxlength="12" placeholder="Confirm PIN" autocomplete="off" style="width:100%;letter-spacing:2px;text-align:center;" />
+      </div>
+      <div class="dialog-actions">
+        <button class="btn-small" onclick="closeSetupPinDialog()">Cancel</button>
+        <button class="btn-primary" onclick="doSavePinSubmit()">Save PIN</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="command-parser.js?v=1.1"></script>
+  <script src="app.js?v=1.2"></script>
   <script>
     document.getElementById('confirm-cancel').addEventListener('click', () => closeConfirm(false));
     document.getElementById('confirm-ok').addEventListener('click', () => closeConfirm(true));

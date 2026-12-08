@@ -18,13 +18,41 @@ async def login(body: LoginRequest):
     username = body.username.strip().lower()
     password = body.password
 
+    # 1. System root admin in settings
     settings = get_settings()
     admin = settings.get("admin", {})
-    if admin.get("username") == username and verify_password(admin.get("password_hash", ""), password):
+    if admin.get("username", "").strip().lower() == username and verify_password(admin.get("password_hash", ""), password):
         token = issue_token(username)
         resp = JSONResponse({"ok": True, "username": username, "token": token})
         resp.set_cookie("opm_admin_token", token, path="/", httponly=True, samesite="lax")
         return resp
+
+    # 2. Promoted user account in SQLite with role == 'admin'
+    from .db import get_account_by_username
+    from .auth import issue_user_session
+    acct = get_account_by_username(username)
+    if acct and acct.get("role") == "admin" and acct.get("password_hash"):
+        stored_hash = acct["password_hash"]
+        matched = False
+        if verify_password(stored_hash, password):
+            matched = True
+        else:
+            # Check derived zero-knowledge auth_key
+            import hashlib, base64
+            salt = f"curlix:auth:{username}".encode("utf-8")
+            bits = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000, 32)
+            ak = base64.b64encode(bits).decode("ascii")
+            if verify_password(stored_hash, ak):
+                matched = True
+
+        if matched:
+            token = issue_token(acct["username"])
+            user_session_token = issue_user_session(acct["id"], acct["username"])
+            resp = JSONResponse({"ok": True, "username": acct["username"], "token": token})
+            resp.set_cookie("opm_admin_token", token, path="/", httponly=True, samesite="lax")
+            resp.set_cookie("opm_session", user_session_token, path="/", httponly=True, samesite="lax", max_age=30 * 24 * 3600)
+            return resp
+
     raise HTTPException(401, "Invalid credentials")
 
 

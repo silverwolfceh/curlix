@@ -15,13 +15,17 @@ Send requests, manage environments, build requests from natural language via AI,
 - **Visual API Flows** — compose multi-step automated workflows on an interactive canvas (`/flow.html`)
 - **Python Script Nodes** — write full Python scripts (`import json`, `re`, `requests`, `base64`, etc.) with response helpers, data extraction, and variable exports
 - **Shared Session & Cookie Jar** — automated `Set-Cookie` handling and authentication carry-over across flow steps
+- **True Zero-Knowledge Security** — master password never touches the server; authentication tokens and vault encryption keys are derived client-side via PBKDF2
+- **5-Minute Inactivity Auto-Lock** — browser automatically purges encryption keys and decrypted variables from memory when idle
+- **Rate-Limited Quick PIN Unlock** — fast PIN unlock with progressive rate-limiting protection and master password fallback
+- **Atomic Vault Re-Keying** — change passwords with zero data loss through in-browser atomic vault re-encryption
 - **Request history** — automatic logging of every request with full request/response details
 - **Save & organize** — persist requests with names, tags, and AI prompts; export/import as JSON
 - **AI Assist** — describe a request in plain English (or paste a curl command); AI fills the form automatically
 - **Try with requests** — generate standalone Python `requests` scripts from any saved request
 - **Multi-user support** — register accounts, sync data across browsers
 - **Corporate-ready** — NTLM/Kerberos auth, HTTP proxy support, SSL verification toggle
-- **Admin panel** — centralized configuration for AI APIs, proxy settings, user management
+- **Admin panel** — centralized configuration for AI APIs, proxy settings, user management, and role promotion
 - **Dark & Light themes** — switch anytime, preference saved per browser
 - **Mobile-friendly** — responsive design works on any device
 
@@ -97,13 +101,15 @@ Forgot the password? Reset it:
 3. Reference them in requests using `{{BASE_URL}}`
 4. Variables resolve automatically in URLs, headers, cookies, and body
 
-### AI Assist
+### AI Assist & Command Importer
 
-1. Switch to the **AI** tab in a request panel
-2. Type a description like `"GET /users with header X-Auth-Token"` or paste a curl command
-3. Click **Fill with AI**
-4. Review and edit the auto-filled fields
-5. Send when ready
+1. Switch to the **AI** tab in a request panel.
+2. Type a description like `"GET /users with header X-Auth-Token"` or paste a raw shell command:
+   - **cURL**: full support for complex curl commands, including `-k` (`--insecure`), `-G` (`--get`), and `--data-urlencode` (with CGI encoding and Windows CRLF / caret line continuations).
+   - **PowerShell**: supports `Invoke-WebRequest` / `Invoke-RestMethod` (`-Uri`, `-Method`, `-Headers @{}`, `-Body`).
+   - **Node.js**: parses `fetch(...)` and `axios` calls directly without needing AI.
+3. If a command is detected, Curlix parses it locally and instantly without an API call. If not, it falls back to the configured AI model to generate the request.
+4. Review and edit the auto-filled fields, then send when ready.
 
 ### Saving Requests
 
@@ -111,12 +117,13 @@ Forgot the password? Reset it:
 2. Give it a name
 3. Find it in the **Requests** sidebar tab for quick access
 
-### Multi-User & Sync
+### Multi-User & Zero-Knowledge Sync
 
-1. Click **Register** in the top-right corner
-2. Create an account with username and password
-3. Your saved requests, history, and environment variables sync to the server
-4. Log in from any browser — your data follows you
+1. Click **Register** in the top-right corner to create an account.
+2. The browser generates a client-side authentication token (`auth_key`) via PBKDF2 — your plaintext password **never touches the network or the server**.
+3. Environment variables are encrypted client-side using **AES-256-GCM** before being saved to the database.
+4. Log in from any browser: your credentials regenerate your local keys and seamlessly decrypt your vault.
+5. In **Settings (⚙️) $\rightarrow$ Account**, you can configure a **Quick PIN** for fast unlocking, change your password with zero data loss, or lock your environment immediately.
 
 ### Proxy & Corporate Auth
 
@@ -222,13 +229,66 @@ Set these environment variables:
 
 Curlix automatically switches to Turso (libSQL over HTTP) when these are set, enabling deployment on serverless platforms.
 
-## Security Notes
+## Security & Zero-Knowledge Architecture
 
-- Environment variables are encrypted at rest using AES-GCM with PBKDF2 key derivation
-- Passwords are hashed with secure algorithms
-- Flow variables in scope mask sensitive credentials while showing modified values
-- SSL verification is disabled by default for corporate network compatibility (can be enabled per-request)
-- Always change the default admin password on first login
+Curlix is engineered around a **true zero-knowledge** security model where the server and database never receive the user's master password, and cannot decrypt user environment variables.
+
+### Key Derivation & Two-Key Separation
+
+When you register or log in:
+1. **Authentication Token (`auth_key`)**:
+   $$\text{auth\_key} = \text{PBKDF2}(\text{password}, \text{salt}=\text{"curlix:auth:"} + \text{username}, \text{iterations}=100{,}000, \text{SHA-256})$$
+   - The browser sends **only** `auth_key` to the server for authentication (`/api/user/login` and `/api/user/register`).
+   - The server stores and verifies `hash_password(auth_key)`.
+   - **Your plaintext master password never touches the network or server.**
+2. **Vault Encryption Key (`_envKey`)**:
+   $$\text{\_envKey} = \text{PBKDF2}(\text{password}, \text{salt}=\text{env\_salt}, \text{iterations}=200{,}000, \text{SHA-256})$$
+   - The browser derives this 256-bit AES-GCM key locally to encrypt and decrypt environment variables.
+   - The key stays strictly in local browser memory and is **never sent to the server**.
+   - Even if the SQLite database is stolen or inspected, the server has no mathematical way to derive `_envKey` or decrypt the stored ciphertext.
+
+### Storage Confinement (No Unencrypted Keys on Disk)
+
+- Raw unencrypted master keys (`curlix:env-key`) are **strictly prohibited from `localStorage`** to prevent malicious browser extensions or disk scrapers from extracting keys.
+- The active AES key lives only in transient `sessionStorage` (RAM that is automatically destroyed when the tab is closed).
+- The only artifact persisted in `localStorage` is `curlix:pin-vault:${userId}`, which is encrypted ciphertext protected by PBKDF2 (100,000 rounds) and scoped strictly to each specific user account.
+
+### Stored XSS Protection & Input Validation
+
+- All request names, methods, and URLs are strictly HTML-escaped using comprehensive entity encoding (`&`, `<`, `>`, `"`, `'`) before being rendered in the sidebar, history, and tabs.
+- Backend endpoints enforce strict HTTP method validation (`^[A-Za-z0-9_-]{1,16}$`), neutralizing script injection and malicious payloads in saved requests and history.
+
+### 5-Minute Inactivity Auto-Lock
+
+- The browser actively tracks user interaction (`mousedown`, `keydown`, `scroll`, `click`).
+- If left idle for **5 consecutive minutes** (or when clicking **"Lock now"** in Settings):
+  - The master AES key and decrypted variables are immediately purged from JavaScript memory and storage.
+  - The environment locks, and the Quick Unlock prompt appears.
+
+### Rate-Limited Quick PIN Unlock
+
+- Users can configure an optional **4–12 digit Quick PIN** in **Settings $\rightarrow$ Account**.
+- The browser derives an AES key from the PIN via PBKDF2 (`100,000` iterations) to encrypt the master key into a local client-side vault (`curlix:pin-vault`). The PIN is never stored or sent anywhere.
+- **Progressive rate-limiting** protects against brute-force attacks:
+  - **1–2 failed attempts**: shows remaining attempts.
+  - **3 failed attempts**: 30-second lockout with a live countdown timer.
+  - **4 failed attempts**: 60-second lockout.
+  - **5+ failed attempts**: 5-minute lockout.
+- **Master Password Fallback**: users can click *"Or unlock with account password"* at any time to bypass the lockout and unlock with their full password.
+
+### Atomic Vault Re-Keying (Change Password)
+
+- Users can change their password at any time in **Settings $\rightarrow$ Account**.
+- The browser decrypts all environment variables using the old key, derives new authentication and encryption keys with a brand new random salt, re-encrypts all variables with fresh IVs, and submits the update to `POST /api/user/change-password`.
+- The database commits the new credentials, salt, and re-encrypted variables in a single atomic transaction with **zero data loss**.
+
+### Scoped Variable Privacy in Flows
+
+- Python code nodes and execution logs mask sensitive credentials (passwords, tokens, API keys) in the inspector, displaying values only for variables modified or created in the current step.
+
+### Role-Based Admin Access
+
+- Accounts promoted to `role = 'admin'` in the SQLite `users` table are recognized across both user and administration endpoints, can log in directly at `/admin`, and gain access to the **🔒 Admin** dashboard.
 
 ## Development
 

@@ -139,14 +139,38 @@ def is_expired(iso_str):
 # ── Request-bound resolution ─────────────────────────────────────────────────
 
 def get_admin_from_request(request: Request) -> Optional[dict]:
-    """Extract admin session from cookie or Authorization header."""
+    """Extract admin session from cookie or Authorization header.
+    Checks both system admin tokens and user accounts with role == 'admin'.
+    """
+    auth = request.headers.get("authorization", "")
+
+    # 1. System admin token (from /admin login)
     token = request.cookies.get("opm_admin_token")
-    if not token:
-        auth = request.headers.get("authorization", "")
-        if auth.startswith("Bearer "):
-            token = auth[7:]
+    if not token and auth.startswith("Bearer "):
+        token = auth[7:]
     if token:
-        return validate_token(token)
+        entry = validate_token(token)
+        if entry:
+            return entry
+
+    # 2. User account session with role == 'admin'
+    user_token = request.cookies.get("opm_session")
+    if not user_token and auth.startswith("Bearer "):
+        user_token = auth[7:]
+    if user_token:
+        user_sess = validate_user_session(user_token)
+        if user_sess:
+            from .db import get_db
+            conn = get_db()
+            row = conn.execute("SELECT role, username FROM users WHERE id=?", (user_sess["user_id"],)).fetchone()
+            conn.close()
+            if row and row["role"] == "admin":
+                return {
+                    "username": row["username"] or user_sess["username"],
+                    "user_id": user_sess["user_id"],
+                    "role": "admin",
+                }
+
     return None
 
 

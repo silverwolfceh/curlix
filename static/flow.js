@@ -65,7 +65,8 @@ let _flowEnvKey = null;
 
 async function loadFlowEnvKey() {
   if (_flowEnvKey) return _flowEnvKey;
-  let b64 = sessionStorage.getItem('curlix:env-key') || localStorage.getItem('curlix:env-key');
+  localStorage.removeItem('curlix:env-key'); // Never read or keep raw master key in localStorage
+  let b64 = sessionStorage.getItem('curlix:env-key');
   if (!b64) return null;
   try {
     _flowEnvKey = await crypto.subtle.importKey('raw', await b64ToBuf(b64), { name: 'AES-GCM' }, false, ['decrypt']);

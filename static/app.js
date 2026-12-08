@@ -77,6 +77,16 @@ function b64ToBuf(b64) {
   return buf;
 }
 
+async function deriveAuthKey(password, username) {
+  const enc = new TextEncoder();
+  const salt = enc.encode('curlix:auth:' + username.toLowerCase().trim());
+  const km = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, km, 256
+  );
+  return bufToB64(bits);
+}
+
 async function deriveEnvBits(password, saltB64) {
   const enc = new TextEncoder();
   const km = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -87,13 +97,14 @@ async function deriveEnvBits(password, saltB64) {
 async function setEnvKeyFromPassword(password, saltB64) {
   const bits = await deriveEnvBits(password, saltB64);
   sessionStorage.setItem('curlix:env-key', bufToB64(bits));
-  localStorage.setItem('curlix:env-key', bufToB64(bits));
+  localStorage.removeItem('curlix:env-key'); // Never store raw unencrypted master key in localStorage
   _envKey = await crypto.subtle.importKey('raw', bits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
 async function loadEnvKeyIfPresent() {
-  // Try sessionStorage first, fall back to localStorage (survives refresh)
-  let b64 = sessionStorage.getItem('curlix:env-key') || localStorage.getItem('curlix:env-key');
+  // Never read raw key from localStorage (extensions/disk security); only transient sessionStorage
+  localStorage.removeItem('curlix:env-key');
+  let b64 = sessionStorage.getItem('curlix:env-key');
   if (!b64) { console.warn('[env] no key found'); _envKey = null; return; }
   try {
     _envKey = await crypto.subtle.importKey('raw', b64ToBuf(b64), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
@@ -116,6 +127,165 @@ async function encryptStr(key, str) {
 async function decryptStr(key, ivB64, valueB64) {
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBuf(ivB64) }, key, b64ToBuf(valueB64));
   return new TextDecoder().decode(pt);
+}
+
+// ── 5-Minute Inactivity Auto-Lock & Rate-Limited Quick PIN ──────────────────
+
+const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+let _lastActivityTime = Date.now();
+let _pinLockoutTimer = null;
+
+function getPinVaultKey() {
+  const uid = _session && _session.user_id ? _session.user_id : 'anon';
+  return 'curlix:pin-vault:' + uid;
+}
+
+function getPinRateLimitKey() {
+  const uid = _session && _session.user_id ? _session.user_id : 'anon';
+  return 'curlix:pin-rate-limit:' + uid;
+}
+
+function hasPinConfigured() {
+  if (!isLoggedIn()) return false;
+  return !!localStorage.getItem(getPinVaultKey());
+}
+
+function removePinConfigured() {
+  localStorage.removeItem(getPinVaultKey());
+  localStorage.removeItem(getPinRateLimitKey());
+  if (_pinLockoutTimer) { clearInterval(_pinLockoutTimer); _pinLockoutTimer = null; }
+}
+
+function getPinRateLimitState() {
+  try {
+    const raw = localStorage.getItem(getPinRateLimitKey());
+    if (!raw) return { failedAttempts: 0, lockoutUntil: 0 };
+    return JSON.parse(raw);
+  } catch {
+    return { failedAttempts: 0, lockoutUntil: 0 };
+  }
+}
+
+function recordPinFailure() {
+  const state = getPinRateLimitState();
+  state.failedAttempts = (state.failedAttempts || 0) + 1;
+  const now = Date.now();
+  if (state.failedAttempts >= 5) {
+    state.lockoutUntil = now + 5 * 60 * 1000; // 5 min lockout
+  } else if (state.failedAttempts >= 4) {
+    state.lockoutUntil = now + 60 * 1000;     // 60 sec lockout
+  } else if (state.failedAttempts >= 3) {
+    state.lockoutUntil = now + 30 * 1000;     // 30 sec lockout
+  }
+  localStorage.setItem(getPinRateLimitKey(), JSON.stringify(state));
+  return state;
+}
+
+function clearPinRateLimit() {
+  localStorage.removeItem(getPinRateLimitKey());
+  if (_pinLockoutTimer) { clearInterval(_pinLockoutTimer); _pinLockoutTimer = null; }
+}
+
+async function configurePin(pin) {
+  if (!_envKey) throw new Error('Environment must be unlocked to set a Quick PIN');
+  let rawKeyB64 = sessionStorage.getItem('curlix:env-key');
+  if (!rawKeyB64) {
+    const exported = await crypto.subtle.exportKey('raw', _envKey);
+    rawKeyB64 = bufToB64(exported);
+  }
+
+  const saltB64 = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const enc = new TextEncoder();
+  const km = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const pinBits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: b64ToBuf(saltB64), iterations: 100000, hash: 'SHA-256' }, km, 256
+  );
+  const pinCryptoKey = await crypto.subtle.importKey('raw', pinBits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  const { iv, value } = await encryptStr(pinCryptoKey, rawKeyB64);
+  const vault = { salt: saltB64, iv, value };
+  localStorage.setItem(getPinVaultKey(), JSON.stringify(vault));
+  clearPinRateLimit();
+}
+
+async function unlockWithPin(pin) {
+  const rateLimit = getPinRateLimitState();
+  const now = Date.now();
+  if (rateLimit.lockoutUntil && rateLimit.lockoutUntil > now) {
+    const waitSec = Math.ceil((rateLimit.lockoutUntil - now) / 1000);
+    throw new Error(`PIN locked due to failed attempts. Please wait ${waitSec}s or unlock with password.`);
+  }
+
+  const vaultRaw = localStorage.getItem(getPinVaultKey());
+  if (!vaultRaw) throw new Error('No Quick PIN configured for this account.');
+  const vault = JSON.parse(vaultRaw);
+
+  const enc = new TextEncoder();
+  const km = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const pinBits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: b64ToBuf(vault.salt), iterations: 100000, hash: 'SHA-256' }, km, 256
+  );
+  const pinCryptoKey = await crypto.subtle.importKey('raw', pinBits, { name: 'AES-GCM' }, false, ['decrypt']);
+
+  let rawKeyB64;
+  try {
+    rawKeyB64 = await decryptStr(pinCryptoKey, vault.iv, vault.value);
+  } catch (err) {
+    const updated = recordPinFailure();
+    const attempts = updated.failedAttempts;
+    if (updated.lockoutUntil > Date.now()) {
+      const waitSec = Math.ceil((updated.lockoutUntil - Date.now()) / 1000);
+      throw new Error(`Incorrect PIN. Locked for ${waitSec}s. Try again later or use password.`);
+    }
+    throw new Error(`Incorrect PIN (attempt ${attempts}/5).`);
+  }
+
+  clearPinRateLimit();
+  _envKey = await crypto.subtle.importKey('raw', b64ToBuf(rawKeyB64), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  sessionStorage.setItem('curlix:env-key', rawKeyB64);
+  localStorage.removeItem('curlix:env-key'); // Never store raw unencrypted master key on disk/localStorage
+  resetInactivityTimer();
+}
+
+function resetInactivityTimer() {
+  _lastActivityTime = Date.now();
+  sessionStorage.setItem('curlix:last-activity', String(_lastActivityTime));
+}
+
+function lockEnvironmentDueToInactivity() {
+  if (!_envKey && !sessionStorage.getItem('curlix:env-key')) {
+    return;
+  }
+  console.log('[security] 5 minutes of inactivity reached — locking environment');
+  clearEnvKey();
+  _envList = [];
+  renderEnv();
+  renderAccountSection();
+  showToast('Environment locked due to 5 minutes of inactivity', 'info');
+  openUnlockDialog();
+}
+
+function initInactivityTracker() {
+  resetInactivityTimer();
+  const events = ['mousedown', 'keydown', 'scroll', 'touchstart', 'click'];
+  let throttleTimer = null;
+  const onActivity = () => {
+    if (!throttleTimer) {
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        if (_envKey) resetInactivityTimer();
+      }, 2000);
+    }
+  };
+  events.forEach(ev => window.addEventListener(ev, onActivity, { passive: true }));
+
+  setInterval(() => {
+    if (isLoggedIn() && _envKey) {
+      const storedLast = parseInt(sessionStorage.getItem('curlix:last-activity') || String(_lastActivityTime), 10);
+      if (Date.now() - storedLast >= INACTIVITY_TIMEOUT_MS) {
+        lockEnvironmentDueToInactivity();
+      }
+    }
+  }, 10000);
 }
 
 function getApiHeaders(extra = {}) {
@@ -247,7 +417,18 @@ function persistEnvFromUI() {
 }
 
 function renderEnv() {
-  document.getElementById('env-list').innerHTML = '';
+  const el = document.getElementById('env-list');
+  el.innerHTML = '';
+  if (envLocked()) {
+    el.innerHTML = `
+      <div style="padding:20px 12px;text-align:center;color:var(--text-dim);font-size:13px;">
+        <div style="font-size:26px;margin-bottom:8px;">🔒</div>
+        <div style="font-weight:600;color:var(--text);margin-bottom:4px;">Environment Locked</div>
+        <div style="font-size:12px;margin-bottom:12px;">Locked after 5 min of inactivity.</div>
+        <button class="btn-primary" onclick="openUnlockDialog()">${hasPinConfigured() ? 'Unlock with PIN' : 'Unlock with password'}</button>
+      </div>`;
+    return;
+  }
   _envList.forEach(({ k, v }) => addEnvRow(k, v));
 }
 
@@ -805,11 +986,19 @@ async function doAuthSubmit() {
   }
 
   try {
+    // Zero-knowledge authentication: derive auth_key client-side.
+    // The master password NEVER touches the wire or server!
+    const auth_key = await deriveAuthKey(password, username);
+    const payload = { username, auth_key };
+    if (_authMode === 'register') {
+      payload.env_salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
+    }
+
     const url = API_BASE + (_authMode === 'register' ? '/api/user/register' : '/api/user/login');
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if (!r.ok) { errEl.textContent = d.detail || 'Failed'; errEl.classList.remove('hidden'); return; }
@@ -865,8 +1054,11 @@ async function doLogout() {
   clearEnvKey();
   _session = null;
   _syncedThisSession = false; // allow re-sync on next login
+  _envList = [];
+  renderEnv();
   renderHeaderAuth();
   showToast('Logged out', 'success');
+  setTimeout(() => window.location.reload(), 200);
 }
 
 /* ── importFileClick ──────────────────────────────────────────────────────── */
@@ -901,23 +1093,383 @@ function renderAccountSection() {
   }
 
   if (envLocked()) {
-    desc.innerHTML = 'Environment variables are locked — enter your password to unlock them.';
+    desc.innerHTML = 'Environment variables are locked after 5 minutes of inactivity.';
     fields.innerHTML = `
-      <div class="settings-field">
-        <label>Password</label>
-        <div class="pw-wrap">
-          <input id="unlock-password" type="password" placeholder="password" autocomplete="current-password" />
-        </div>
-      </div>
-      <div style="display:flex;gap:8px">
-        <button class="btn-primary" onclick="doUnlockEnv()">Unlock</button>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+        <button class="btn-primary" onclick="openUnlockDialog()">${hasPinConfigured() ? 'Unlock with PIN' : 'Unlock with password'}</button>
         <button class="btn-small" onclick="doLogout()">Log out</button>
       </div>`;
   } else {
+    const pinBadge = hasPinConfigured()
+      ? `<span style="color:var(--green);font-weight:600;">● Quick PIN enabled</span>`
+      : `<span style="color:var(--text-dim);">Quick PIN disabled</span>`;
+
     desc.innerHTML = 'Logged in as <b>' + escAttr(_session.username) + '</b>. Requests, history &amp; encrypted env vars sync to the server.';
-    fields.innerHTML = '';
+    fields.innerHTML = `
+      <div style="font-size:12px;margin:8px 0;display:flex;align-items:center;gap:8px;">
+        <span>Auto-lock: <b>5 min idle</b></span> &bull; ${pinBadge}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <button class="btn-small" onclick="openSetupPinDialog()">${hasPinConfigured() ? 'Change PIN' : 'Set up Quick PIN'}</button>
+        ${hasPinConfigured() ? '<button class="btn-small" onclick="doRemovePin()">Remove PIN</button>' : ''}
+        <button class="btn-small" onclick="openChangePasswordDialog()">Change password</button>
+        <button class="btn-small" onclick="lockEnvironmentDueToInactivity()">Lock now</button>
+        <button class="btn-small" onclick="doLogout()">Log out</button>
+      </div>`;
   }
   bindEyeToggles(fields);
+}
+
+function openUnlockDialog() {
+  const dlg = document.getElementById('unlock-dialog');
+  if (!dlg) return;
+  const errEl = document.getElementById('unlock-error');
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+
+  const hasPin = hasPinConfigured();
+  switchUnlockMode(hasPin ? 'pin' : 'password');
+  dlg.classList.remove('hidden');
+  bindEyeToggles(dlg);
+
+  if (hasPin) {
+    checkPinLockoutState();
+    const pinInput = document.getElementById('unlock-pin-input');
+    if (pinInput) { pinInput.value = ''; setTimeout(() => pinInput.focus(), 50); }
+  } else {
+    const passInput = document.getElementById('unlock-pass-input');
+    if (passInput) { passInput.value = ''; setTimeout(() => passInput.focus(), 50); }
+  }
+}
+
+function closeUnlockDialog() {
+  const dlg = document.getElementById('unlock-dialog');
+  if (dlg) dlg.classList.add('hidden');
+  if (_pinLockoutTimer) { clearInterval(_pinLockoutTimer); _pinLockoutTimer = null; }
+}
+
+function switchUnlockMode(mode) {
+  const pinView = document.getElementById('unlock-pin-view');
+  const passView = document.getElementById('unlock-password-view');
+  const switchToPin = document.getElementById('unlock-switch-to-pin');
+  const errEl = document.getElementById('unlock-error');
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+
+  if (mode === 'pin' && hasPinConfigured()) {
+    pinView.classList.remove('hidden');
+    passView.classList.add('hidden');
+    checkPinLockoutState();
+    const pinInput = document.getElementById('unlock-pin-input');
+    if (pinInput) setTimeout(() => pinInput.focus(), 50);
+  } else {
+    pinView.classList.add('hidden');
+    passView.classList.remove('hidden');
+    if (switchToPin) {
+      if (hasPinConfigured()) switchToPin.classList.remove('hidden');
+      else switchToPin.classList.add('hidden');
+    }
+    const passInput = document.getElementById('unlock-pass-input');
+    if (passInput) setTimeout(() => passInput.focus(), 50);
+  }
+}
+
+function checkPinLockoutState() {
+  const rateLimit = getPinRateLimitState();
+  const btn = document.getElementById('unlock-pin-btn');
+  const pinInput = document.getElementById('unlock-pin-input');
+  const errEl = document.getElementById('unlock-error');
+  if (!btn || !pinInput) return;
+
+  const now = Date.now();
+  if (rateLimit.lockoutUntil && rateLimit.lockoutUntil > now) {
+    btn.disabled = true;
+    pinInput.disabled = true;
+    const updateCountdown = () => {
+      const remaining = Math.ceil((rateLimit.lockoutUntil - Date.now()) / 1000);
+      if (remaining <= 0) {
+        clearInterval(_pinLockoutTimer);
+        _pinLockoutTimer = null;
+        btn.disabled = false;
+        pinInput.disabled = false;
+        if (errEl) errEl.classList.add('hidden');
+        btn.textContent = 'Unlock with PIN';
+        pinInput.focus();
+      } else {
+        btn.textContent = `Locked (${remaining}s)`;
+        if (errEl) {
+          errEl.textContent = `Too many failed attempts. Locked for ${remaining}s, or unlock with account password.`;
+          errEl.classList.remove('hidden');
+        }
+      }
+    };
+    if (_pinLockoutTimer) clearInterval(_pinLockoutTimer);
+    _pinLockoutTimer = setInterval(updateCountdown, 1000);
+    updateCountdown();
+  } else {
+    btn.disabled = false;
+    pinInput.disabled = false;
+    btn.textContent = 'Unlock with PIN';
+  }
+}
+
+async function doPinUnlock() {
+  const pinInput = document.getElementById('unlock-pin-input');
+  const errEl = document.getElementById('unlock-error');
+  errEl.classList.add('hidden');
+  errEl.textContent = '';
+  const pin = pinInput ? pinInput.value.trim() : '';
+
+  if (!pin) {
+    errEl.textContent = 'Enter your PIN';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  const btn = document.getElementById('unlock-pin-btn');
+  btn.disabled = true;
+  btn.textContent = 'Verifying...';
+
+  try {
+    await unlockWithPin(pin);
+    closeUnlockDialog();
+    _envList = await fetchEnvVars();
+    renderEnv();
+    renderAccountSection();
+    showToast('Unlocked with Quick PIN', 'success');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+    checkPinLockoutState();
+    if (pinInput) pinInput.value = '';
+  } finally {
+    if (!getPinRateLimitState().lockoutUntil || getPinRateLimitState().lockoutUntil <= Date.now()) {
+      btn.disabled = false;
+      btn.textContent = 'Unlock with PIN';
+    }
+  }
+}
+
+async function doPasswordUnlock() {
+  const passInput = document.getElementById('unlock-pass-input');
+  const errEl = document.getElementById('unlock-error');
+  errEl.classList.add('hidden');
+  errEl.textContent = '';
+  const pass = passInput ? passInput.value : '';
+
+  if (!pass) {
+    errEl.textContent = 'Enter your account password';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  const btn = document.getElementById('unlock-pass-btn');
+  btn.disabled = true;
+  btn.textContent = 'Unlocking...';
+
+  try {
+    await setEnvKeyFromPassword(pass, _session.env_salt);
+    clearPinRateLimit();
+    closeUnlockDialog();
+    _envList = await fetchEnvVars();
+    renderEnv();
+    renderAccountSection();
+    showToast('Environment unlocked', 'success');
+  } catch (err) {
+    errEl.textContent = 'Unlock failed: ' + err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Unlock with Password';
+  }
+}
+
+function openSetupPinDialog() {
+  const errEl = document.getElementById('setup-pin-error');
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+  const newPin = document.getElementById('new-pin-input');
+  const confPin = document.getElementById('confirm-pin-input');
+  if (newPin) newPin.value = '';
+  if (confPin) confPin.value = '';
+  const dlg = document.getElementById('setup-pin-dialog');
+  if (dlg) {
+    dlg.classList.remove('hidden');
+    bindEyeToggles(dlg);
+    if (newPin) setTimeout(() => newPin.focus(), 50);
+  }
+}
+
+function closeSetupPinDialog() {
+  const dlg = document.getElementById('setup-pin-dialog');
+  if (dlg) dlg.classList.add('hidden');
+}
+
+async function doSavePinSubmit() {
+  const errEl = document.getElementById('setup-pin-error');
+  errEl.classList.add('hidden');
+  errEl.textContent = '';
+
+  const newPin = document.getElementById('new-pin-input').value.trim();
+  const confPin = document.getElementById('confirm-pin-input').value.trim();
+
+  if (!newPin || newPin.length < 4 || newPin.length > 12) {
+    errEl.textContent = 'PIN must be between 4 and 12 digits';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (newPin !== confPin) {
+    errEl.textContent = 'PINs do not match';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  try {
+    await configurePin(newPin);
+    closeSetupPinDialog();
+    renderAccountSection();
+    showToast('Quick PIN set up successfully!', 'success');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+function doRemovePin() {
+  showConfirm('Remove Quick PIN?', 'You will need to enter your full account password to unlock after 5 minutes of inactivity.', () => {
+    removePinConfigured();
+    renderAccountSection();
+    showToast('Quick PIN removed', 'info');
+  }, 'Remove');
+}
+
+function openChangePasswordDialog() {
+  const errEl = document.getElementById('change-pw-error');
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+  const oldEl = document.getElementById('chg-old-pw');
+  const newEl = document.getElementById('chg-new-pw');
+  const confEl = document.getElementById('chg-confirm-pw');
+  if (oldEl) oldEl.value = '';
+  if (newEl) newEl.value = '';
+  if (confEl) confEl.value = '';
+  const dlg = document.getElementById('change-pw-dialog');
+  if (dlg) {
+    dlg.classList.remove('hidden');
+    bindEyeToggles(dlg);
+  }
+}
+
+function closeChangePasswordDialog() {
+  const dlg = document.getElementById('change-pw-dialog');
+  if (dlg) dlg.classList.add('hidden');
+}
+
+async function doChangePasswordSubmit() {
+  const errEl = document.getElementById('change-pw-error');
+  errEl.classList.add('hidden');
+  errEl.textContent = '';
+
+  const oldPw = document.getElementById('chg-old-pw').value;
+  const newPw = document.getElementById('chg-new-pw').value;
+  const confPw = document.getElementById('chg-confirm-pw').value;
+
+  if (!oldPw) {
+    errEl.textContent = 'Current password is required';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (!newPw || newPw.length < 6) {
+    errEl.textContent = 'New password must be at least 6 characters';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (newPw !== confPw) {
+    errEl.textContent = 'New passwords do not match';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (oldPw === newPw) {
+    errEl.textContent = 'New password must be different from current password';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  const submitBtn = document.getElementById('change-pw-submit');
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Updating & re-encrypting...';
+
+  try {
+    // 1. Derive old authentication key to prove identity to the server
+    const old_auth_key = await deriveAuthKey(oldPw, _session.username);
+
+    // 2. Derive old encryption key and decrypt current environment variables
+    const oldEnvBits = await deriveEnvBits(oldPw, _session.env_salt);
+    const oldCryptoKey = await crypto.subtle.importKey('raw', oldEnvBits, { name: 'AES-GCM' }, false, ['decrypt']);
+
+    // Fetch server variables to ensure we have the complete encrypted list
+    const rEnv = await apiFetch(API_BASE + '/api/env-vars');
+    const serverRows = rEnv.ok ? await rEnv.json() : [];
+
+    const decryptedVars = [];
+    for (const row of serverRows) {
+      if (!row.key) continue;
+      try {
+        const plainVal = row.iv ? await decryptStr(oldCryptoKey, row.iv, row.value) : (row.value || '');
+        decryptedVars.push({ key: row.key, value: plainVal });
+      } catch (decErr) {
+        throw new Error('Current password does not match your encrypted vault.');
+      }
+    }
+
+    // 3. Generate a brand new random salt for the new password
+    const new_env_salt = bufToB64(crypto.getRandomValues(new Uint8Array(16)));
+
+    // 4. Derive new auth_key and new AES-GCM encryption key
+    const new_auth_key = await deriveAuthKey(newPw, _session.username);
+    const newEnvBits = await deriveEnvBits(newPw, new_env_salt);
+    const newCryptoKey = await crypto.subtle.importKey('raw', newEnvBits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+
+    // 5. Re-encrypt all decrypted variables using the new key
+    const reencryptedVars = [];
+    for (const v of decryptedVars) {
+      const { iv, value } = await encryptStr(newCryptoKey, v.value);
+      reencryptedVars.push({ key: v.key, value, iv });
+    }
+
+    // 6. Send atomic zero-knowledge update payload
+    // (passwords NEVER touch the wire or server!)
+    const r = await apiFetch(API_BASE + '/api/user/change-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        old_auth_key,
+        new_auth_key,
+        new_env_salt,
+        vars: reencryptedVars,
+      }),
+    });
+
+    const d = await r.json();
+    if (!r.ok) {
+      throw new Error(d.detail || 'Failed to change password');
+    }
+
+    // 7. Update browser session with new salt and new encryption key
+    _session.env_salt = d.env_salt;
+    _envKey = newCryptoKey;
+    sessionStorage.setItem('curlix:env-key', bufToB64(newEnvBits));
+    localStorage.removeItem('curlix:env-key'); // Never store raw unencrypted master key on disk/localStorage
+
+    closeChangePasswordDialog();
+    showToast('Password changed & vault re-encrypted successfully!', 'success');
+
+    // Refresh UI
+    _envList = await fetchEnvVars();
+    renderEnv();
+    renderAccountSection();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Update password';
+  }
 }
 
 async function doUnlockEnv() {
@@ -940,8 +1492,14 @@ let tabCounter = 0;
 let activeTabId = null;
 const tabs = [];
 
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
 function escAttr(s) {
-  return String(s).replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return escHtml(s);
 }
 
 function createTabPanel(id) {
@@ -1905,10 +2463,13 @@ async function renderHistory() {
     const row = document.createElement('div');
     row.className = 'saved-item';
     const statusClass = !item.response_status ? '' : item.response_status < 400 ? 'hist-ok' : 'hist-err';
-    const statusText = item.response_status ? item.response_status : '—';
+    const statusText = item.response_status ? escHtml(item.response_status) : '—';
+    const safeMethod = escHtml(item.method || 'GET');
+    const safeUrl = escAttr(item.url || '');
+    const safeUrlText = escHtml(item.url || '');
     row.innerHTML = `
-      <span class="saved-item-method">${item.method}</span>
-      <span class="saved-item-name" title="${escAttr(item.url)}">${escAttr(item.url)}</span>
+      <span class="saved-item-method">${safeMethod}</span>
+      <span class="saved-item-name" title="${safeUrl}">${safeUrlText}</span>
       <span class="hist-status ${statusClass}">${statusText}</span>
       <button class="saved-item-flow" title="Add to a flow" onclick="doAddHistoryToFlow(${item.id}, event)">&#8594;&#9881;</button>
     `;
@@ -2025,9 +2586,12 @@ async function renderSidebar() {
   list.forEach((item) => {
     const row = document.createElement('div');
     row.className = 'saved-item';
+    const safeMethod = escHtml(item.method || 'GET');
+    const safeName = escHtml(item.name || 'Untitled');
+    const safeUrl = escAttr(item.url || '');
     row.innerHTML = `
-      <span class="saved-item-method">${item.method}</span>
-      <span class="saved-item-name" title="${escAttr(item.url)}">${escAttr(item.name)}</span>
+      <span class="saved-item-method">${safeMethod}</span>
+      <span class="saved-item-name" title="${safeUrl}">${safeName}</span>
       <button class="saved-item-flow" title="Add to a flow" onclick="doAddSavedToFlow(${item.id}, event)">&#8594;&#9881;</button>
       <button class="saved-item-del" title="Delete" onclick="doDeleteSavedRequest(${item.id}, event)">×</button>
     `;
@@ -2220,7 +2784,12 @@ async function closeImportDialog(action) {
 
 function applyRequestToTab(id, req) {
   clearFile(id);
-  document.getElementById('method-' + id).value = req.method || 'GET';
+  const m = String(req.method || 'GET').trim().toUpperCase();
+  const validMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+  const sel = document.getElementById('method-' + id);
+  if (sel) {
+    sel.value = validMethods.includes(m) ? m : 'GET';
+  }
   updateBodyVisibility(id);
   document.getElementById('url-' + id).value = req.url || '';
   setHeaders(id, req.headers || {});
@@ -2266,6 +2835,10 @@ async function checkAdmin() {
 // ── Init ────────────────────────────────────────────────────────────────────
 
 (async function init() {
+  // Clean up legacy unscoped PIN keys
+  localStorage.removeItem('curlix:pin-vault');
+  localStorage.removeItem('curlix:pin-rate-limit');
+
   await loadSession();
   if (isLoggedIn()) await loadEnvKeyIfPresent();
   await loadSettings();
@@ -2287,11 +2860,46 @@ async function checkAdmin() {
     });
   });
 
-  // Close auth dialog on backdrop click
-  const authDialog = document.getElementById('auth-dialog');
-  if (authDialog) {
-    authDialog.addEventListener('click', e => {
-      if (e.target === authDialog) closeAuthDialog();
+  // Enter key in unlock dialog
+  const pinInput = document.getElementById('unlock-pin-input');
+  if (pinInput) pinInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); doPinUnlock(); }
+  });
+  const passUnlockInput = document.getElementById('unlock-pass-input');
+  if (passUnlockInput) passUnlockInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); doPasswordUnlock(); }
+  });
+
+  // Enter key in setup PIN dialog
+  ['new-pin-input', 'confirm-pin-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); doSavePinSubmit(); }
     });
-  }
+  });
+
+  // Enter key in change password dialog
+  ['chg-old-pw', 'chg-new-pw', 'chg-confirm-pw'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); doChangePasswordSubmit(); }
+    });
+  });
+
+  // Close dialogs on backdrop click
+  ['auth-dialog', 'unlock-dialog', 'setup-pin-dialog', 'change-pw-dialog'].forEach(id => {
+    const dlg = document.getElementById(id);
+    if (dlg) {
+      dlg.addEventListener('click', e => {
+        if (e.target === dlg) {
+          if (id === 'auth-dialog') closeAuthDialog();
+          else if (id === 'unlock-dialog') closeUnlockDialog();
+          else if (id === 'setup-pin-dialog') closeSetupPinDialog();
+          else if (id === 'change-pw-dialog') closeChangePasswordDialog();
+        }
+      });
+    }
+  });
+
+  initInactivityTracker();
 })();

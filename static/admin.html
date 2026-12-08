@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, 1.0" />
-  <link rel="icon" type="image/png" href="favicon.png?v=2" />
+  <link rel="icon" type="image/png" href="favicon.png?v=1.0" />
   <title>Admin Panel</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -389,8 +389,8 @@
             <td class="${roleClass}">${u.role}</td>
             <td>${u.created_at || ''}</td>
             <td>
-              <button class="btn-sm" onclick="toggleRole('${u.id}', '${u.role}')">
-                ${u.role === 'admin' ? '→ user' : '→ admin'}
+              <button class="btn-sm" onclick="toggleRole('${u.id}', '${u.role}')" title="${u.role === 'admin' ? 'Demote to regular user' : 'Promote to admin'}">
+                ${u.role === 'admin' ? 'Remove admin' : 'Promote to admin'}
               </button>
               <button class="btn-danger" onclick="deleteUser('${u.id}')">Delete</button>
             </td>
@@ -405,10 +405,14 @@
     async function toggleRole(id, currentRole) {
       const newRole = currentRole === 'admin' ? 'user' : 'admin';
       try {
-        await apiFetch(API_BASE + '/api/admin/users/' + id, {
+        const r = await apiFetch(API_BASE + '/api/admin/users/' + id, {
           method: 'PUT',
           body: JSON.stringify({ role: newRole }),
         });
+        if (!r || !r.ok) {
+          const d = r ? await r.json().catch(() => ({})) : {};
+          throw new Error(d.detail || 'Failed to update role');
+        }
         showToast('Role updated to ' + newRole, 'success');
         loadUsers();
       } catch (e) {
@@ -419,7 +423,11 @@
     async function deleteUser(id) {
       if (!confirm('Delete user ' + id + '? This is irreversible.')) return;
       try {
-        await apiFetch(API_BASE + '/api/admin/users/' + id, { method: 'DELETE' });
+        const r = await apiFetch(API_BASE + '/api/admin/users/' + id, { method: 'DELETE' });
+        if (!r || !r.ok) {
+          const d = r ? await r.json().catch(() => ({})) : {};
+          throw new Error(d.detail || 'Failed to delete user');
+        }
         showToast('User deleted', 'success');
         loadUsers();
       } catch (e) {
@@ -438,6 +446,10 @@
           method: 'POST',
           body: JSON.stringify({ username: user, password: pass, role }),
         });
+        if (!r || !r.ok) {
+          const d = r ? await r.json().catch(() => ({})) : {};
+          throw new Error(d.detail || 'Failed to create user');
+        }
         if (r.ok) {
           showToast('User ' + user + ' created', 'success');
           document.getElementById('new-user').value = '';

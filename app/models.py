@@ -44,12 +44,22 @@ class LoginRequest(BaseModel):
 
 class UserRegisterRequest(BaseModel):
     username: str
-    password: str
+    password: Optional[str] = None
+    auth_key: Optional[str] = None
+    env_salt: Optional[str] = None
 
 
 class UserLoginRequest(BaseModel):
     username: str
-    password: str
+    password: Optional[str] = None
+    auth_key: Optional[str] = None
+
+
+class UserChangePasswordRequest(BaseModel):
+    old_auth_key: str
+    new_auth_key: str
+    new_env_salt: str
+    vars: list = []
 
 
 class RenameRequest(BaseModel):

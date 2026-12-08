@@ -59,7 +59,7 @@ async def flow_page():
 
 
 # Explicit `/` route with no-cache so the browser always revalidates index.html
-# and picks up the latest `app.js?v=N` bump. Without this, a stale cached
+# and picks up the latest `app.js?v=X.Y` bump. Without this, a stale cached
 # index.html keeps loading an old JS version (broke anon mode after the
 # account refactor: old app.js redirected to /admin on any 401).
 @app.get("/")

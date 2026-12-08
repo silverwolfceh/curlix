@@ -1,5 +1,6 @@
 """Saved requests router: CRUD /api/saved-requests."""
 import logging
+import re
 from fastapi import APIRouter, Request
 
 from .db import (
@@ -10,6 +11,14 @@ from .auth import get_user_id
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_VALID_METHOD_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+
+def sanitize_method(method: str) -> str:
+    m = str(method or "GET").strip().upper()
+    if not _VALID_METHOD_RE.match(m):
+        return "GET"
+    return m
 
 
 @router.get("/api/saved-requests")
@@ -23,9 +32,9 @@ async def create_saved_request(request: Request, data: dict):
     await get_user_id(request)
     rid = create_request(
         request.state.user_id,
-        name=data.get("name", ""),
-        method=data.get("method", "GET"),
-        url=data.get("url", ""),
+        name=str(data.get("name") or "").strip(),
+        method=sanitize_method(data.get("method")),
+        url=str(data.get("url") or "").strip(),
         headers=data.get("headers", {}),
         body=data.get("body", ""),
         tags=data.get("tags"),
@@ -46,9 +55,9 @@ async def update_saved_request(request: Request, req_id: int, data: dict):
     await get_user_id(request)
     update_request(
         request.state.user_id, req_id,
-        name=data.get("name", ""),
-        method=data.get("method", "GET"),
-        url=data.get("url", ""),
+        name=str(data.get("name") or "").strip(),
+        method=sanitize_method(data.get("method")),
+        url=str(data.get("url") or "").strip(),
         headers=data.get("headers", {}),
         body=data.get("body", ""),
         tags=data.get("tags"),

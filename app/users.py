@@ -54,19 +54,35 @@ async def update_user_admin(request: Request, user_id: str, data: UserUpdateRequ
     if not get_admin_from_request(request):
         raise HTTPException(403, "Admin access required")
 
+    from .db import get_db
+    conn = get_db()
+    row = conn.execute("SELECT id, role FROM users WHERE id = ?", (user_id,)).fetchone()
+    conn.close()
+
     settings = get_settings()
     admins = settings.get("admin_users", {})
-    if user_id not in admins:
-        raise HTTPException(404, "Admin user not found")
+
+    if not row and user_id not in admins:
+        raise HTTPException(404, "User not found")
 
     if data.role:
-        admins[user_id]["role"] = data.role
         update_user_role(user_id, data.role)
-    if data.password:
-        admins[user_id]["password_hash"] = hash_password(data.password)
+        if user_id in admins:
+            admins[user_id]["role"] = data.role
+            settings["admin_users"] = admins
+            save_settings(settings)
 
-    settings["admin_users"] = admins
-    save_settings(settings)
+    if data.password:
+        pw_hash = hash_password(data.password)
+        conn = get_db()
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw_hash, user_id))
+        conn.commit()
+        conn.close()
+        if user_id in admins:
+            admins[user_id]["password_hash"] = pw_hash
+            settings["admin_users"] = admins
+            save_settings(settings)
+
     return {"ok": True}
 
 
@@ -75,6 +91,10 @@ async def delete_user_admin(request: Request, user_id: str):
     if not get_admin_from_request(request):
         raise HTTPException(403, "Admin access required")
     delete_user(user_id)
+    settings = get_settings()
+    if "admin_users" in settings and user_id in settings["admin_users"]:
+        del settings["admin_users"][user_id]
+        save_settings(settings)
     return {"ok": True}
 
 

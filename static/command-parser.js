@@ -16,9 +16,30 @@ function parseCookieHeader(str) {
   return c;
 }
 
+function curlUrlEncode(str) {
+  return encodeURIComponent(str)
+    .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+function formatDataUrlencode(raw) {
+  if (!raw) return '';
+  const eqIdx = raw.indexOf('=');
+  if (eqIdx !== -1) {
+    const name = raw.slice(0, eqIdx);
+    const content = raw.slice(eqIdx + 1);
+    if (!name) return curlUrlEncode(content);
+    return name + '=' + curlUrlEncode(content);
+  }
+  return curlUrlEncode(raw);
+}
+
 // Tokenize a shell-like string (handles quotes, backslash escapes, line continuations)
 function shellTokens(str) {
-  const tokens = [], cur = ''; let i = 0;
+  str = normalizeWindowsCurl(str);
+  // Normalize line continuations (\ followed by optional spaces and newline)
+  str = str.replace(/\\\s*[\r\n]+/g, ' ');
+  const tokens = [];
+  let i = 0;
   let inSingle = false, inDouble = false, curStr = '';
   const push = () => { if (curStr) { tokens.push(curStr); curStr = ''; } };
   while (i < str.length) {
@@ -34,7 +55,6 @@ function shellTokens(str) {
     }
     if (c === "'") { inSingle = true; i++; continue; }
     if (c === '"') { inDouble = true; i++; continue; }
-    if (c === '\\' && i + 1 < str.length && str[i + 1] === '\n') { i += 2; continue; }
     if (c === '\\' && i + 1 < str.length) { curStr += str[i + 1]; i += 2; continue; }
     if (/\s/.test(c)) { push(); i++; continue; }
     curStr += c; i++;
@@ -49,20 +69,54 @@ function normalizeWindowsCurl(text) {
   //   ^ at end of line -> line continuation (join lines).
   // Apply BEFORE shell tokenization so ^-quoting is understood.
   return text
-    .replace(/\^\s*\n/g, ' ')   // ^ + whitespace + newline -> space (join lines)
-    .replace(/\^(.)/g, '$1');     // ^X -> X (remove caret, keep next char)
+    .replace(/\^\s*[\r\n]+/g, ' ')   // ^ + whitespace + newline -> space (join lines)
+    .replace(/\^(.)/g, '$1');        // ^X -> X (remove caret, keep next char)
 }
 
 function parseCurl(text) {
   text = normalizeWindowsCurl(text);
   const tokens = shellTokens(text);
-  let idx = tokens.findIndex(t => /^curl$/i.test(t));
+  let idx = tokens.findIndex(t => /^curl(\.exe)?$/i.test(t));
   if (idx === -1) idx = 0; else idx++;
   const req = { method: 'GET', url: '', headers: {}, cookies: {}, body: '' };
-  const valOpts = new Set(['-X','--request','-H','--header','-d','--data','--data-raw','--data-binary','--data-ascii','--data-urlencode','-b','--cookie','--url','-u','--user','-A','--user-agent','-e','--referer','-F','--form','--form-string','-o','--output','-x','--proxy','-U','--proxy-user','-w','--write-out','--resolve','-m','--max-time','--connect-timeout','--retry','-UserAgent','-User-Agent','-ContentType','-Content-Type','-Method','-Uri','-Body','-Cookie']);
+  let explicitMethod = null;
+  let isGet = false;
+  const dataParts = [];
+
+  const valOpts = new Set([
+    '-X', '--request',
+    '-H', '--header',
+    '-d', '--data', '--data-raw', '--data-binary', '--data-ascii', '--data-urlencode',
+    '-b', '--cookie',
+    '--url',
+    '-u', '--user',
+    '-A', '--user-agent',
+    '-e', '--referer',
+    '-F', '--form', '--form-string',
+    '-o', '--output',
+    '-x', '--proxy',
+    '-U', '--proxy-user',
+    '-w', '--write-out',
+    '--resolve',
+    '-m', '--max-time',
+    '--connect-timeout',
+    '--retry',
+    '-UserAgent', '-User-Agent',
+    '-ContentType', '-Content-Type',
+    '-Method', '-Uri', '-Body', '-Cookie'
+  ]);
+
   for (let i = idx; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t === '-X' || t === '--request') { req.method = (tokens[++i] || 'GET').toUpperCase(); }
+    if (t === '-X' || t === '--request') {
+      explicitMethod = (tokens[++i] || 'GET').toUpperCase();
+    }
+    else if (t === '-G' || t === '--get') {
+      isGet = true;
+    }
+    else if (t === '-k' || t === '--insecure') {
+      req.insecure = true;
+    }
     else if (t === '-H' || t === '--header') {
       const h = tokens[++i] || '';
       const sep = h.indexOf(':');
@@ -77,21 +131,62 @@ function parseCurl(text) {
       const c = tokens[++i] || '';
       if (c.includes('=')) Object.assign(req.cookies, parseCookieHeader(c));
     }
+    else if (t === '--data-urlencode') {
+      const b = tokens[++i] || '';
+      dataParts.push({ val: b, isUrlencode: true });
+    }
     else if (t === '-d' || t === '--data' || t === '--data-raw' || t === '--data-binary' || t === '--data-ascii') {
       const b = tokens[++i] || '';
-      req.body = req.body ? req.body + '&' + b : b;
-      if (req.method === 'GET') req.method = 'POST';
+      dataParts.push({ val: b, isUrlencode: false });
     }
-    else if (t === '--url') { req.url = tokens[++i] || req.url; }
+    else if (t === '--url') {
+      req.url = tokens[++i] || req.url;
+    }
     else if (t === '-u' || t === '--user') {
       req.headers['Authorization'] = 'Basic ' + b64encode(tokens[++i] || '');
     }
-    else if (t === '-A' || t === '--user-agent') { req.headers['User-Agent'] = tokens[++i] || ''; }
-    else if (t === '-e' || t === '--referer') { req.headers['Referer'] = tokens[++i] || ''; }
-    else if (valOpts.has(t)) { i++; }
-    else if (t.startsWith('-')) { /* flag-only, skip */ }
-    else if (!req.url) { req.url = t; }
+    else if (t === '-A' || t === '--user-agent') {
+      req.headers['User-Agent'] = tokens[++i] || '';
+    }
+    else if (t === '-e' || t === '--referer') {
+      req.headers['Referer'] = tokens[++i] || '';
+    }
+    else if (valOpts.has(t)) {
+      i++;
+    }
+    else if (t.startsWith('-')) {
+      /* flag-only, skip */
+    }
+    else if (!req.url) {
+      req.url = t;
+    }
   }
+
+  const encodedParts = dataParts.map(p => {
+    return p.isUrlencode ? formatDataUrlencode(p.val) : p.val;
+  }).filter(Boolean);
+
+  if (isGet) {
+    req.method = explicitMethod || 'GET';
+    if (encodedParts.length > 0 && req.url) {
+      const qs = encodedParts.join('&');
+      const sep = req.url.includes('?')
+        ? (req.url.endsWith('?') || req.url.endsWith('&') ? '' : '&')
+        : '?';
+      req.url = req.url + sep + qs;
+    }
+    req.body = '';
+  } else {
+    req.method = explicitMethod || (dataParts.length > 0 ? 'POST' : 'GET');
+    if (encodedParts.length > 0) {
+      req.body = encodedParts.join('&');
+      const hasContentType = Object.keys(req.headers).some(h => /^content-type$/i.test(h));
+      if (!hasContentType && dataParts.some(p => p.isUrlencode)) {
+        req.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      }
+    }
+  }
+
   return req;
 }
 

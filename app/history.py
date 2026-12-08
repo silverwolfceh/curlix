@@ -1,5 +1,6 @@
 """History router: list / add / clear / delete /api/history."""
 import logging
+import re
 from fastapi import APIRouter, Request
 
 from .db import list_history, add_history, clear_history, delete_history_entry
@@ -8,6 +9,14 @@ from .auth import get_user_id
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_VALID_METHOD_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+
+def sanitize_method(method: str) -> str:
+    m = str(method or "GET").strip().upper()
+    if not _VALID_METHOD_RE.match(m):
+        return "GET"
+    return m
 
 
 @router.get("/api/history")
@@ -21,12 +30,12 @@ async def add_history_api(request: Request, data: dict):
     await get_user_id(request)
     add_history(
         request.state.user_id,
-        data.get("name") or "",
-        data.get("method") or "GET",
-        data.get("url") or "",
+        str(data.get("name") or "").strip(),
+        sanitize_method(data.get("method")),
+        str(data.get("url") or "").strip(),
         data.get("request_headers") or "{}",
         data.get("request_body") or "",
-        data.get("response_status") or 0,
+        int(data.get("response_status") or 0),
         data.get("response_headers") or "{}",
         data.get("response_body") or "",
         data.get("request_cookies") or "{}",
