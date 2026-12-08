@@ -3,6 +3,7 @@
 import logging
 import sqlite3
 import os
+import sys
 import json
 import hashlib
 import base64
@@ -10,7 +11,10 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "curlix.db")
+if getattr(sys, "frozen", False):
+    DB_PATH = os.path.join(os.path.dirname(sys.executable), "curlix.db")
+else:
+    DB_PATH = os.path.join(os.path.dirname(__file__), "..", "curlix.db")
 
 
 def get_db():

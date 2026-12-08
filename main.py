@@ -1,9 +1,19 @@
 """Curlix entrypoint: assembles the app, mounts routers, serves static files."""
 
+import os
+import sys
+
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import create_app
+
+if getattr(sys, "frozen", False):
+    BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 app = create_app()
 
@@ -48,13 +58,15 @@ _NO_CACHE = {
 
 @app.get("/admin")
 async def admin_redirect():
-    html = open("static/admin.html", encoding="utf-8").read()
+    html_path = os.path.join(STATIC_DIR, "admin.html")
+    html = open(html_path, encoding="utf-8").read()
     return HTMLResponse(html, headers=_NO_CACHE)
 
 
 @app.get("/flow")
 async def flow_page():
-    html = open("static/flow.html", encoding="utf-8").read()
+    html_path = os.path.join(STATIC_DIR, "flow.html")
+    html = open(html_path, encoding="utf-8").read()
     return HTMLResponse(html, headers=_NO_CACHE)
 
 
@@ -64,13 +76,17 @@ async def flow_page():
 # account refactor: old app.js redirected to /admin on any 401).
 @app.get("/")
 async def index():
-    html = open("static/index.html", encoding="utf-8").read()
+    html_path = os.path.join(STATIC_DIR, "index.html")
+    html = open(html_path, encoding="utf-8").read()
     return HTMLResponse(html, headers=_NO_CACHE)
 
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 
 if __name__ == "__main__":
+    import multiprocessing
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=5555, reload=False)
+
+    multiprocessing.freeze_support()
+    uvicorn.run(app, host="0.0.0.0", port=5555, reload=False)
