@@ -70,3 +70,78 @@ async def save_settings_api(request: Request, data: dict):
             settings[k] = v
     save_settings(settings)
     return {"ok": True}
+
+
+# ── Cloudflare D1 Management Routes ──────────────────────────────────────────
+
+@router.get("/api/admin/d1-status")
+async def d1_status_api(request: Request):
+    admin = get_admin_from_request(request)
+    if not admin:
+        raise HTTPException(403, "Admin access required")
+    from .db import get_d1_config
+    cfg = get_d1_config()
+    if cfg:
+        tok = cfg.get("api_token", "")
+        masked_tok = (tok[:4] + "..." + tok[-4:]) if len(tok) > 8 else ("***" if tok else "")
+        return {
+            "mode": "d1",
+            "account_id": cfg.get("account_id", ""),
+            "database_id": cfg.get("database_id", ""),
+            "api_token_preview": masked_tok,
+            "source": cfg.get("source", "file"),
+        }
+    return {"mode": "sqlite", "account_id": "", "database_id": "", "api_token_preview": "", "source": "local"}
+
+
+@router.post("/api/admin/d1-test")
+async def d1_test_api(request: Request, data: dict):
+    admin = get_admin_from_request(request)
+    if not admin:
+        raise HTTPException(403, "Admin access required")
+    from .db import test_d1_connection
+    acc = str(data.get("account_id") or "").strip()
+    db_id = str(data.get("database_id") or "").strip()
+    token = str(data.get("api_token") or "").strip()
+    if not acc or not db_id or not token:
+        raise HTTPException(400, "Account ID, Database ID, and API Token are all required")
+    res = test_d1_connection(acc, db_id, token)
+    return res
+
+
+@router.post("/api/admin/d1-config")
+async def d1_config_api(request: Request, data: dict):
+    admin = get_admin_from_request(request)
+    if not admin:
+        raise HTTPException(403, "Admin access required")
+    from .db import test_d1_connection, save_d1_config, init_db
+    acc = str(data.get("account_id") or "").strip()
+    db_id = str(data.get("database_id") or "").strip()
+    token = str(data.get("api_token") or "").strip()
+    if not acc or not db_id or not token:
+        raise HTTPException(400, "Account ID, Database ID, and API Token are all required")
+
+    test_res = test_d1_connection(acc, db_id, token)
+    if not test_res.get("ok"):
+        raise HTTPException(400, f"Connection failed: {test_res.get('message')}")
+
+    save_d1_config(acc, db_id, token)
+
+    try:
+        init_db()
+    except Exception as e:
+        logger.error("D1 init_db failed: %s", e)
+        raise HTTPException(500, f"Connected, but table initialization failed: {e}")
+
+    return {"ok": True, "message": "Successfully connected to Cloudflare D1 and initialized tables!"}
+
+
+@router.post("/api/admin/d1-disconnect")
+async def d1_disconnect_api(request: Request):
+    admin = get_admin_from_request(request)
+    if not admin:
+        raise HTTPException(403, "Admin access required")
+    from .db import remove_d1_config, init_db
+    remove_d1_config()
+    init_db()
+    return {"ok": True, "message": "Switched back to local SQLite database."}

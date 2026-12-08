@@ -212,22 +212,38 @@ All data stored in a single SQLite database: **`curlix.db`**
 | `flows` | Visual API workflows and graph definitions |
 | `flow_runs` | Historical workflow executions, logs, and results |
 
-## Deployment Options
+## Deployment Options & Cloud Database
 
-### Local Development
+### 1. Local SQLite (Default)
 
-Use the built-in SQLite database (no additional setup).
+By default, Curlix stores all data in a local `curlix.db` file next to the application/executable with zero configuration required.
 
-### Serverless / Vercel
+### 2. Cloudflare D1 (Free Persistent Database Everywhere)
 
-Set these environment variables:
+You can connect Curlix to a free Cloudflare D1 (SQLite) database over HTTP so your saved requests, flows, history, and accounts persist across all your machines and `.exe` instances without needing a VPS:
 
-| Variable | Description |
-|----------|-------------|
-| `TURSO_URL` | Turso database URL |
-| `TURSO_TOKEN` | Turso authentication token |
+- **Option A: Via Admin Panel (Recommended)**:
+  1. Open the Admin Panel at **`http://localhost:5555/admin`** $\rightarrow$ **Settings** tab.
+  2. Under the **Cloudflare D1 Database** section, enter:
+     - **Cloudflare Account ID**
+     - **D1 Database ID**
+     - **Cloudflare API Token** (with *D1 Edit* permission)
+  3. Click **Connect to D1**. Curlix will test the connection, save the configuration, and automatically initialize all database tables on Cloudflare's edge.
 
-Curlix automatically switches to Turso (libSQL over HTTP) when these are set, enabling deployment on serverless platforms.
+- **Option B: Via Environment Variables**:
+  ```powershell
+  # Windows PowerShell
+  $env:CLOUDFLARE_D1_ACCOUNT_ID = "your_account_id"
+  $env:CLOUDFLARE_D1_DATABASE_ID = "your_database_id"
+  $env:CLOUDFLARE_D1_API_TOKEN = "your_api_token"
+  ```
+
+  ```bash
+  # Linux / macOS / Docker
+  export CLOUDFLARE_D1_ACCOUNT_ID="your_account_id"
+  export CLOUDFLARE_D1_DATABASE_ID="your_database_id"
+  export CLOUDFLARE_D1_API_TOKEN="your_api_token"
+  ```
 
 ## Security & Zero-Knowledge Architecture
 

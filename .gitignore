@@ -9,7 +9,9 @@ wheels/
 # Virtual environments
 .venv
 CLAUDE.md
+AGENTS.md
 gettoken.py
 .claude
 curlix.db
+d1_config.json
 *.log

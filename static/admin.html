@@ -140,6 +140,34 @@
 
       <hr style="border-color: var(--border); margin: 24px 0;" />
 
+      <h3 style="margin-bottom: 8px;">Cloudflare D1 Database</h3>
+      <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px; line-height: 1.4;">
+        Connect to a free remote Cloudflare D1 (SQLite) database so your saved requests, flows, and accounts persist across all your machines without needing a VPS.
+      </p>
+      <div id="d1-status-badge" style="font-size: 13px; margin-bottom: 12px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); display: inline-block;">
+        Mode: <b>Local SQLite</b>
+      </div>
+      <div class="form-group">
+        <label>Cloudflare Account ID</label>
+        <input id="d1-account-id" type="text" placeholder="e.g. 0123456789abcdef0123456789abcdef" />
+      </div>
+      <div class="form-group">
+        <label>D1 Database ID</label>
+        <input id="d1-database-id" type="text" placeholder="e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+      </div>
+      <div class="form-group">
+        <label>Cloudflare API Token</label>
+        <input id="d1-api-token" type="password" placeholder="Cloudflare API Token with D1 Edit permission" />
+      </div>
+      <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
+        <button type="button" class="btn-sm" onclick="doTestD1()">Test Connection</button>
+        <button type="button" class="btn-primary" onclick="doSaveD1()">Connect to D1</button>
+        <button type="button" class="btn-sm btn-danger" id="d1-disconnect-btn" onclick="doDisconnectD1()" style="display:none;">Disconnect &amp; Use Local SQLite</button>
+      </div>
+      <div id="d1-msg" style="margin-top: 10px; font-size: 13px;" class="hidden"></div>
+
+      <hr style="border-color: var(--border); margin: 24px 0;" />
+
       <h3 style="margin-bottom: 16px;">Admin Credentials</h3>
       <div class="form-group">
         <label>Admin Username</label>
@@ -330,7 +358,111 @@
         document.getElementById('ai-call').value = s.ai_call || s['ai-call'] || 'responses';
         document.getElementById('ai-version').value = s.ai_version || s['ai-version'] || '';
         document.getElementById('ai-style').value = s.ai_response_style || s['ai-response-style'] || 'strict_json';
+        loadD1Status();
       } catch {}
+    }
+
+    async function loadD1Status() {
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-status');
+        if (!r || !r.ok) return;
+        const d = await r.json();
+        const badge = document.getElementById('d1-status-badge');
+        const discBtn = document.getElementById('d1-disconnect-btn');
+        if (d.mode === 'd1') {
+          badge.innerHTML = `<span style="color:var(--green)">● Connected to Cloudflare D1</span> (${d.source})`;
+          document.getElementById('d1-account-id').value = d.account_id || '';
+          document.getElementById('d1-database-id').value = d.database_id || '';
+          if (d.api_token_preview) {
+            document.getElementById('d1-api-token').placeholder = 'Token configured (' + d.api_token_preview + ')';
+          }
+          if (discBtn) discBtn.style.display = (d.source === 'file') ? 'inline-block' : 'none';
+        } else {
+          badge.innerHTML = `Mode: <b>Local SQLite</b> (curlix.db)`;
+          if (discBtn) discBtn.style.display = 'none';
+        }
+      } catch (e) {
+        console.warn('Failed to load D1 status:', e);
+      }
+    }
+
+    async function doTestD1() {
+      const acc = document.getElementById('d1-account-id').value.trim();
+      const dbId = document.getElementById('d1-database-id').value.trim();
+      const tok = document.getElementById('d1-api-token').value.trim();
+      const msg = document.getElementById('d1-msg');
+      if (!acc || !dbId || !tok) {
+        showToast('Account ID, Database ID, and API Token are all required', 'error');
+        return;
+      }
+      showToast('Testing D1 connection...', 'info');
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-test', {
+          method: 'POST',
+          body: JSON.stringify({ account_id: acc, database_id: dbId, api_token: tok }),
+        });
+        const d = await r.json();
+        if (d.ok) {
+          msg.textContent = d.message;
+          msg.style.color = 'var(--green)';
+          msg.classList.remove('hidden');
+          showToast('Cloudflare D1 connection successful!', 'success');
+        } else {
+          msg.textContent = 'Connection failed: ' + d.message;
+          msg.style.color = 'var(--red)';
+          msg.classList.remove('hidden');
+          showToast('Connection failed: ' + d.message, 'error');
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
+    }
+
+    async function doSaveD1() {
+      const acc = document.getElementById('d1-account-id').value.trim();
+      const dbId = document.getElementById('d1-database-id').value.trim();
+      const tok = document.getElementById('d1-api-token').value.trim();
+      const msg = document.getElementById('d1-msg');
+      if (!acc || !dbId || !tok) {
+        showToast('Account ID, Database ID, and API Token are all required', 'error');
+        return;
+      }
+      showToast('Connecting to D1 and initializing tables...', 'info');
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-config', {
+          method: 'POST',
+          body: JSON.stringify({ account_id: acc, database_id: dbId, api_token: tok }),
+        });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          msg.textContent = d.message;
+          msg.style.color = 'var(--green)';
+          msg.classList.remove('hidden');
+          showToast('Connected to Cloudflare D1!', 'success');
+          loadD1Status();
+          loadUsers();
+        } else {
+          msg.textContent = d.detail || d.message || 'Failed to connect';
+          msg.style.color = 'var(--red)';
+          msg.classList.remove('hidden');
+          showToast(msg.textContent, 'error');
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
+    }
+
+    async function doDisconnectD1() {
+      if (!confirm('Disconnect from Cloudflare D1 and switch back to local SQLite (curlix.db)?')) return;
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-disconnect', { method: 'POST' });
+        const d = await r.json();
+        showToast(d.message || 'Switched back to local SQLite', 'info');
+        loadD1Status();
+        loadUsers();
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
     }
 
     async function doSaveSettings() {

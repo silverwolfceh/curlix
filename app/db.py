@@ -1,4 +1,4 @@
-"""SQLite database layer for Curlix v2."""
+"""Database layer for Curlix v2 (Local SQLite & Cloudflare D1)."""
 
 import logging
 import sqlite3
@@ -7,6 +7,7 @@ import sys
 import json
 import hashlib
 import base64
+from typing import Optional
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -17,8 +18,200 @@ else:
     DB_PATH = os.path.join(os.path.dirname(__file__), "..", "curlix.db")
 
 
+# ── Cloudflare D1 Driver (SQLite over HTTP) ──────────────────────────────────
+
+class D1Row(dict):
+    """A dictionary-like and indexable row object matching sqlite3.Row."""
+    def __getitem__(self, item):
+        if isinstance(item, int):
+            return list(self.values())[item]
+        return super().__getitem__(item)
+
+
+class D1Cursor:
+    """Cursor wrapper for Cloudflare D1 query results."""
+    def __init__(self, conn, rows: list, last_row_id: int = 0, rowcount: int = 0):
+        self.conn = conn
+        self._rows = [D1Row(r) for r in rows] if rows else []
+        self._idx = 0
+        self.lastrowid = last_row_id or 0
+        self.rowcount = rowcount or 0
+
+    def fetchone(self):
+        if self._idx < len(self._rows):
+            r = self._rows[self._idx]
+            self._idx += 1
+            return r
+        return None
+
+    def fetchall(self):
+        rem = self._rows[self._idx:]
+        self._idx = len(self._rows)
+        return rem
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class D1Connection:
+    """Connection wrapper to Cloudflare D1 via official REST API."""
+    def __init__(self, account_id: str, database_id: str, api_token: str):
+        self.account_id = account_id.strip()
+        self.database_id = database_id.strip()
+        self.api_token = api_token.strip()
+        self.endpoint = f"https://api.cloudflare.com/client/v4/accounts/{self.account_id}/d1/database/{self.database_id}/query"
+        import requests as _requests
+        self._session = _requests.Session()
+        self._session.headers.update({
+            "Authorization": f"Bearer {self.api_token}",
+            "Content-Type": "application/json",
+            "User-Agent": "Curlix/2.0",
+        })
+
+    def execute(self, sql: str, params=()) -> D1Cursor:
+        clean_sql = sql.strip().rstrip(";")
+        upper_sql = clean_sql.upper()
+
+        # Handle local SQLite pragmas gracefully on Cloudflare D1
+        if upper_sql.startswith("PRAGMA JOURNAL_MODE") or upper_sql.startswith("PRAGMA SYNCHRONOUS"):
+            return D1Cursor(self, [])
+
+        clean_params = []
+        if isinstance(params, (list, tuple)):
+            for p in params:
+                if p is None or isinstance(p, (str, int, float, bool)):
+                    clean_params.append(p)
+                elif isinstance(p, (dict, list)):
+                    clean_params.append(json.dumps(p))
+                else:
+                    clean_params.append(str(p))
+
+        payload = {"sql": clean_sql}
+        if clean_params:
+            payload["params"] = clean_params
+
+        try:
+            resp = self._session.post(self.endpoint, json=payload, timeout=30)
+            if not resp.ok:
+                if upper_sql.startswith("PRAGMA"):
+                    return D1Cursor(self, [])
+                raise RuntimeError(f"Cloudflare D1 HTTP {resp.status_code}: {resp.text}")
+
+            data = resp.json()
+            if not data.get("success"):
+                if upper_sql.startswith("PRAGMA"):
+                    return D1Cursor(self, [])
+                errs = data.get("errors") or [data.get("messages")]
+                raise RuntimeError(f"Cloudflare D1 query error: {errs}")
+
+            result_list = data.get("result") or []
+            first = result_list[0] if result_list else {}
+            rows = first.get("results") or []
+            meta = first.get("meta") or {}
+            last_row_id = meta.get("last_row_id") or 0
+            changes = meta.get("changes") or 0
+            return D1Cursor(self, rows, last_row_id=last_row_id, rowcount=changes)
+        except Exception as e:
+            if upper_sql.startswith("PRAGMA"):
+                return D1Cursor(self, [])
+            raise
+
+    def executescript(self, script: str):
+        lines = []
+        for line in script.splitlines():
+            line_str = line.strip()
+            if not line_str.startswith("--"):
+                lines.append(line)
+        cleaned = "\n".join(lines)
+        statements = [s.strip() for s in cleaned.split(";") if s.strip()]
+        for stmt in statements:
+            self.execute(stmt)
+
+    def commit(self):
+        pass  # Auto-committed by D1
+
+    def close(self):
+        pass
+
+
+def get_d1_config_path() -> str:
+    config_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    return os.path.join(config_dir, "d1_config.json")
+
+
+def get_d1_config() -> Optional[dict]:
+    # 1. Environment variables (highest priority)
+    acc = os.environ.get("CLOUDFLARE_D1_ACCOUNT_ID") or os.environ.get("D1_ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    db_id = os.environ.get("CLOUDFLARE_D1_DATABASE_ID") or os.environ.get("D1_DATABASE_ID")
+    token = os.environ.get("CLOUDFLARE_D1_API_TOKEN") or os.environ.get("D1_API_TOKEN") or os.environ.get("CLOUDFLARE_API_TOKEN")
+
+    if acc and db_id and token:
+        return {"account_id": acc.strip(), "database_id": db_id.strip(), "api_token": token.strip(), "source": "env"}
+
+    # 2. Local config file next to DB_PATH
+    cfg_file = get_d1_config_path()
+    if os.path.isfile(cfg_file):
+        try:
+            with open(cfg_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if data.get("account_id") and data.get("database_id") and data.get("api_token"):
+                    return {
+                        "account_id": str(data["account_id"]).strip(),
+                        "database_id": str(data["database_id"]).strip(),
+                        "api_token": str(data["api_token"]).strip(),
+                        "source": "file",
+                    }
+        except Exception as e:
+            logger.warning("Could not read d1_config.json: %s", e)
+
+    return None
+
+
+def save_d1_config(account_id: str, database_id: str, api_token: str):
+    cfg_file = get_d1_config_path()
+    data = {
+        "account_id": account_id.strip(),
+        "database_id": database_id.strip(),
+        "api_token": api_token.strip(),
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    with open(cfg_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def remove_d1_config():
+    cfg_file = get_d1_config_path()
+    if os.path.isfile(cfg_file):
+        try:
+            os.remove(cfg_file)
+        except Exception as e:
+            logger.warning("Could not remove d1_config.json: %s", e)
+
+
+def test_d1_connection(account_id: str, database_id: str, api_token: str) -> dict:
+    try:
+        conn = D1Connection(account_id=account_id, database_id=database_id, api_token=api_token)
+        cur = conn.execute("SELECT 1 AS connected")
+        row = cur.fetchone()
+        if row and (row.get("connected") == 1 or row[0] == 1):
+            return {"ok": True, "message": "Successfully connected to Cloudflare D1!"}
+        return {"ok": False, "message": "Unexpected response from Cloudflare D1 query."}
+    except Exception as e:
+        return {"ok": False, "message": str(e)}
+
+
+# ── Database Connection Resolver ─────────────────────────────────────────────
+
 def get_db():
-    """Get a synchronous sqlite3 connection."""
+    """Get database connection: Cloudflare D1 if configured, otherwise local SQLite."""
+    d1_cfg = get_d1_config()
+    if d1_cfg:
+        return D1Connection(
+            account_id=d1_cfg["account_id"],
+            database_id=d1_cfg["database_id"],
+            api_token=d1_cfg["api_token"],
+        )
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -126,7 +319,8 @@ def init_db():
 
     # ── Migrations: add cookie columns (idempotent) ──
     def _has_col(table, col):
-        return any(r[1] == col for r in conn.execute(f"PRAGMA table_info({table})").fetchall())
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        return any((r.get("name") if hasattr(r, "get") else r[1]) == col for r in rows)
     if not _has_col("saved_requests", "cookies"):
         conn.execute("ALTER TABLE saved_requests ADD COLUMN cookies TEXT")
     if not _has_col("saved_requests", "ai_desc"):
