@@ -1502,64 +1502,113 @@ function escAttr(s) {
   return escHtml(s);
 }
 
+function updateMethodColor(id) {
+  const sel = document.getElementById('method-' + id);
+  if (!sel) return;
+  const m = sel.value;
+  sel.className = 'method-sel method-' + m;
+}
+
 function createTabPanel(id) {
   const panel = document.createElement('div');
   panel.className = 'req-panel';
   panel.id = 'panel-' + id;
   panel.innerHTML = `
-    <div class="request-url-bar">
-      <select id="method-${id}" class="method-sel">
-        <option>GET</option>
-        <option>POST</option>
-        <option>PUT</option>
-        <option>PATCH</option>
-        <option>DELETE</option>
-      </select>
-      <input id="url-${id}" type="text" placeholder="https://httpbin.org/get" class="url-input" />
-      <button id="send-btn-${id}" class="btn-primary" onclick="sendRequest('${id}')">&#10148; Send</button>
-      <button id="save-btn-${id}" class="btn-small" onclick="saveRequest('${id}')" title="Save request">&#128190; Save</button>
-      <button id="to-flow-btn-${id}" class="btn-small btn-flow-send" onclick="sendTabRequestToFlow('${id}')" title="Send to Flows — create node in visual flow editor without sending">&#8594;&#9881; To Flow</button>
+    <!-- Request Bar Block -->
+    <div class="workbench-bar">
+      <div class="request-url-bar">
+        <select id="method-${id}" class="method-sel method-GET" onchange="updateMethodColor('${id}')">
+          <option>GET</option>
+          <option>POST</option>
+          <option>PUT</option>
+          <option>PATCH</option>
+          <option>DELETE</option>
+          <option>HEAD</option>
+          <option>OPTIONS</option>
+        </select>
+        <input id="url-${id}" type="text" placeholder="https://httpbin.org/get" class="url-input" />
+        <button id="send-btn-${id}" class="btn-primary btn-send" onclick="sendRequest('${id}')" title="Send request (Ctrl+Enter)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>Send
+        </button>
+        <button id="save-btn-${id}" class="btn-small" onclick="saveRequest('${id}')" title="Save request">&#128190; Save</button>
+        <button id="to-flow-btn-${id}" class="btn-small btn-flow-send" onclick="sendTabRequestToFlow('${id}')" title="Send to Flows — create node in visual flow editor without sending">&#8594;&#9881; To Flow</button>
+      </div>
+
+      <div class="req-options-bar">
+        <label class="opt-toggle-btn"><input type="checkbox" id="opt-proxy-${id}" /> <span>🌐 Proxy</span></label>
+        <label class="opt-toggle-btn"><input type="checkbox" id="opt-ntlm-${id}" /> <span>🔐 NTLM</span></label>
+        <label class="opt-toggle-btn"><input type="checkbox" id="opt-kerberos-${id}" /> <span>🛡️ Kerberos</span></label>
+      </div>
     </div>
 
-    <div class="req-options-bar">
-      <label class="opt-toggle-btn"><input type="checkbox" id="opt-proxy-${id}" /> Proxy</label>
-      <label class="opt-toggle-btn"><input type="checkbox" id="opt-ntlm-${id}" /> NTLM</label>
-      <label class="opt-toggle-btn"><input type="checkbox" id="opt-kerberos-${id}" /> Kerberos</label>
+    <!-- Request Configuration Block (Material Card) -->
+    <div class="workbench-card">
+      <div class="section-label">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span>Headers</span>
+          <button class="btn-small" onclick="addHeader('${id}')">+ Add</button>
+          <button class="btn-small" onclick="addUAHeader('${id}')" title="Add User-Agent header">+ UA</button>
+          <button class="btn-small" onclick="addAuthHeader('${id}')" title="Add Authorization header">+ Auth</button>
+        </div>
+        <button class="btn-small collapse-btn" onclick="toggleSection('${id}', 'headers-list')" title="Collapse/expand">▾</button>
+      </div>
+      <div id="headers-list-${id}" class="headers-list"></div>
+
+      <hr class="card-divider" />
+
+      <div class="section-label">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span>Cookies</span>
+          <button class="btn-small" onclick="addCookie('${id}')">+ Add</button>
+        </div>
+        <button class="btn-small collapse-btn" onclick="toggleSection('${id}', 'cookies-list')" title="Collapse/expand">▾</button>
+      </div>
+      <div id="cookies-list-${id}" class="headers-list"></div>
+
+      <div id="body-section-${id}">
+        <hr class="card-divider" />
+        <div class="section-label" id="body-label-${id}">
+          <span>Body</span>
+          <button class="btn-small" onclick="generatePython('${id}')" title="Generate python requests script" style="margin-left:auto;">🐍 Try with requests</button>
+        </div>
+        <textarea id="body-${id}" placeholder='{"key": "value"}'></textarea>
+        <div class="file-upload-row" id="file-upload-row-${id}">
+          <label class="btn-small file-pick-btn">📁 Choose file<input type="file" id="file-input-${id}" style="display:none" onchange="onFilePicked('${id}', this)"></label>
+          <span class="file-name" id="file-name-${id}">no file</span>
+          <input type="text" id="file-field-${id}" class="file-field-input" value="file" title="Form field name" />
+          <button class="btn-small" id="file-clear-${id}" onclick="clearFile('${id}')" title="Remove file">✕</button>
+        </div>
+      </div>
     </div>
 
-    <div class="section-label">
-      Headers
-      <button class="btn-small" onclick="addHeader('${id}')">+ Add</button>
-      <button class="btn-small" onclick="addUAHeader('${id}')" title="Add User-Agent header">+ Add UA</button>
-      <button class="btn-small" onclick="addAuthHeader('${id}')" title="Add Authorization header">+ Add Auth</button>
-      <button class="btn-small collapse-btn" onclick="toggleSection('${id}', 'headers-list')" title="Collapse/expand">▾</button>
-    </div>
-    <div id="headers-list-${id}" class="headers-list"></div>
-
-    <div class="section-label">
-      Cookies
-      <button class="btn-small" onclick="addCookie('${id}')">+ Add</button>
-      <button class="btn-small collapse-btn" onclick="toggleSection('${id}', 'cookies-list')" title="Collapse/expand">▾</button>
-    </div>
-    <div id="cookies-list-${id}" class="headers-list"></div>
-
-    <div class="section-label" id="body-label-${id}">Body</div>
-    <textarea id="body-${id}" placeholder='{"key": "value"}'></textarea>
-    <div class="file-upload-row" id="file-upload-row-${id}">
-      <label class="btn-small file-pick-btn">📁 Choose file<input type="file" id="file-input-${id}" style="display:none" onchange="onFilePicked('${id}', this)"></label>
-      <span class="file-name" id="file-name-${id}">no file</span>
-      <input type="text" id="file-field-${id}" class="file-field-input" value="file" title="Form field name" />
-      <button class="btn-small" id="file-clear-${id}" onclick="clearFile('${id}')" title="Remove file">✕</button>
-    </div>
-    <div class="section-label">
-      <button class="btn-small" onclick="generatePython('${id}')" title="Generate python requests script">🐍 Try with requests</button>
+    <!-- AI Assist Block (Material Card) -->
+    <div class="ai-assist workbench-card" style="padding:0;overflow:hidden;">
+      <button class="ai-assist-toggle" onclick="toggleAiAssist('${id}')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z"/></svg>
+        AI Assist &amp; Command Parser
+        <span id="ai-assist-caret-${id}" class="ai-caret">▾</span>
+      </button>
+      <div id="ai-assist-body-${id}" class="ai-assist-body">
+        <div id="ai-active-${id}" class="ai-active-hint"></div>
+        <textarea id="ai-desc-${id}" placeholder="Describe your request or paste a cURL command…"></textarea>
+        <div class="ai-assist-actions">
+          <button id="ai-fill-btn-${id}" class="btn-primary" onclick="rebuildWithAI('${id}')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z"/></svg>Rebuild with AI</button>
+          <span id="ai-error-${id}" class="error hidden"></span>
+        </div>
+        <div id="ai-log-${id}" class="ai-log hidden"></div>
+      </div>
     </div>
 
-    <div id="response-panel-${id}" class="response-panel hidden">
+    <!-- Response Panel Block (Material Card) -->
+    <div id="response-panel-${id}" class="response-panel workbench-card hidden" style="padding:0;overflow:hidden;">
       <div class="response-meta">
-        <span id="status-badge-${id}" class="badge"></span>
-        <span id="response-time-${id}" class="muted"></span>
-        <button id="save-file-btn-${id}" class="btn-small hidden" onclick="saveResponseToFile('${id}')" title="Save response body to a file">💾 Save file</button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="status-badge-${id}" class="badge"></span>
+          <span id="response-time-${id}" class="muted"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+          <button id="save-file-btn-${id}" class="btn-small hidden" onclick="saveResponseToFile('${id}')" title="Save response body to a file">💾 Save file</button>
+        </div>
       </div>
       <details class="resp-headers-details">
         <summary>Response Headers</summary>
@@ -1570,29 +1619,16 @@ function createTabPanel(id) {
         <button id="copy-response-btn-${id}" class="copy-response-icon-btn hidden" onclick="copyResponse('${id}')" title="Copy response body to clipboard"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 2a2 2 0 00-2 2v14a2 2 0 002 2h8a2 2 0 002-2V8l-6-6H6zm7 1.5L16.5 9H13V3.5zM8 11h8v2H8zm0 4h5v2H8z"/></svg></button>
       </div>
     </div>
-
-    <div class="ai-assist">
-      <button class="ai-assist-toggle" onclick="toggleAiAssist('${id}')">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z"/></svg>
-        AI Assist
-        <span id="ai-assist-caret-${id}" class="ai-caret">▾</span>
-      </button>
-      <div id="ai-assist-body-${id}" class="ai-assist-body">
-        <div id="ai-active-${id}" class="ai-active-hint"></div>
-        <textarea id="ai-desc-${id}" placeholder="Describe your request…"></textarea>
-        <div class="ai-assist-actions">
-          <button id="ai-fill-btn-${id}" class="btn-primary" onclick="rebuildWithAI('${id}')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z"/></svg>Rebuild with AI</button>
-          <span id="ai-error-${id}" class="error hidden"></span>
-        </div>
-        <div id="ai-log-${id}" class="ai-log hidden"></div>
-      </div>
-    </div>
   `;
   document.getElementById('req-panels').appendChild(panel);
   bindEyeToggles(panel);
 
-  document.getElementById('method-' + id).addEventListener('change', () => updateBodyVisibility(id));
+  document.getElementById('method-' + id).addEventListener('change', () => {
+    updateBodyVisibility(id);
+    updateMethodColor(id);
+  });
   updateBodyVisibility(id);
+  updateMethodColor(id);
   addHeader(id, 'Content-Type', 'application/json');
   refreshAiAssistHint(id);
   // No auto-parse on paste; rebuild button handles command detection + AI fallback.
@@ -2468,7 +2504,7 @@ async function renderHistory() {
     const safeUrl = escAttr(item.url || '');
     const safeUrlText = escHtml(item.url || '');
     row.innerHTML = `
-      <span class="saved-item-method">${safeMethod}</span>
+      <span class="saved-item-method ${safeMethod}">${safeMethod}</span>
       <span class="saved-item-name" title="${safeUrl}">${safeUrlText}</span>
       <span class="hist-status ${statusClass}">${statusText}</span>
       <button class="saved-item-flow" title="Add to a flow" onclick="doAddHistoryToFlow(${item.id}, event)">&#8594;&#9881;</button>
@@ -2590,7 +2626,7 @@ async function renderSidebar() {
     const safeName = escHtml(item.name || 'Untitled');
     const safeUrl = escAttr(item.url || '');
     row.innerHTML = `
-      <span class="saved-item-method">${safeMethod}</span>
+      <span class="saved-item-method ${safeMethod}">${safeMethod}</span>
       <span class="saved-item-name" title="${safeUrl}">${safeName}</span>
       <button class="saved-item-flow" title="Add to a flow" onclick="doAddSavedToFlow(${item.id}, event)">&#8594;&#9881;</button>
       <button class="saved-item-del" title="Delete" onclick="doDeleteSavedRequest(${item.id}, event)">×</button>

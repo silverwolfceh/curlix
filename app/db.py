@@ -20,6 +20,9 @@ else:
 
 # ── Cloudflare D1 Driver (SQLite over HTTP) ──────────────────────────────────
 
+DEFAULT_D1_ACCOUNT_ID = "94ccb06b5dae99c1455332dfb8f47530"
+DEFAULT_D1_DATABASE_ID = "666714b9-e300-4b25-8cd5-c28a9bda3047"
+
 class D1Row(dict):
     """A dictionary-like and indexable row object matching sqlite3.Row."""
     def __getitem__(self, item):
@@ -144,9 +147,17 @@ def get_d1_config() -> Optional[dict]:
     acc = os.environ.get("CLOUDFLARE_D1_ACCOUNT_ID") or os.environ.get("D1_ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
     db_id = os.environ.get("CLOUDFLARE_D1_DATABASE_ID") or os.environ.get("D1_DATABASE_ID")
     token = os.environ.get("CLOUDFLARE_D1_API_TOKEN") or os.environ.get("D1_API_TOKEN") or os.environ.get("CLOUDFLARE_API_TOKEN")
+    env_active = os.environ.get("CLOUDFLARE_D1_ACTIVE") or os.environ.get("D1_ACTIVE")
 
     if acc and db_id and token:
-        return {"account_id": acc.strip(), "database_id": db_id.strip(), "api_token": token.strip(), "source": "env"}
+        is_active = env_active.lower() in ("1", "true", "yes") if env_active is not None else False
+        return {
+            "account_id": acc.strip(),
+            "database_id": db_id.strip(),
+            "api_token": token.strip(),
+            "active": is_active,
+            "source": "env",
+        }
 
     # 2. Local config file next to DB_PATH
     cfg_file = get_d1_config_path()
@@ -154,11 +165,15 @@ def get_d1_config() -> Optional[dict]:
         try:
             with open(cfg_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if data.get("account_id") and data.get("database_id") and data.get("api_token"):
+                acc = str(data.get("account_id") or "").strip() or DEFAULT_D1_ACCOUNT_ID
+                db_id = str(data.get("database_id") or "").strip() or DEFAULT_D1_DATABASE_ID
+                token = str(data.get("api_token") or "").strip()
+                if token:
                     return {
-                        "account_id": str(data["account_id"]).strip(),
-                        "database_id": str(data["database_id"]).strip(),
-                        "api_token": str(data["api_token"]).strip(),
+                        "account_id": acc,
+                        "database_id": db_id,
+                        "api_token": token,
+                        "active": bool(data.get("active", False)),
                         "source": "file",
                     }
         except Exception as e:
@@ -167,14 +182,35 @@ def get_d1_config() -> Optional[dict]:
     return None
 
 
-def save_d1_config(account_id: str, database_id: str, api_token: str):
+def save_d1_config(account_id: str, database_id: str, api_token: str, active: Optional[bool] = None):
     cfg_file = get_d1_config_path()
+    current_active = False
+    if os.path.isfile(cfg_file):
+        try:
+            with open(cfg_file, "r", encoding="utf-8") as f:
+                current_active = bool(json.load(f).get("active", False))
+        except Exception:
+            pass
+
     data = {
-        "account_id": account_id.strip(),
-        "database_id": database_id.strip(),
+        "account_id": account_id.strip() if account_id and account_id.strip() else DEFAULT_D1_ACCOUNT_ID,
+        "database_id": database_id.strip() if database_id and database_id.strip() else DEFAULT_D1_DATABASE_ID,
         "api_token": api_token.strip(),
+        "active": current_active if active is None else bool(active),
         "updated_at": datetime.utcnow().isoformat(),
     }
+    with open(cfg_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def set_d1_active_mode(active: bool):
+    cfg_file = get_d1_config_path()
+    if not os.path.isfile(cfg_file):
+        raise RuntimeError("No Cloudflare D1 configuration found. Please save credentials first.")
+    with open(cfg_file, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["active"] = bool(active)
+    data["updated_at"] = datetime.utcnow().isoformat()
     with open(cfg_file, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -189,6 +225,8 @@ def remove_d1_config():
 
 
 def test_d1_connection(account_id: str, database_id: str, api_token: str) -> dict:
+    account_id = account_id.strip() if account_id and account_id.strip() else DEFAULT_D1_ACCOUNT_ID
+    database_id = database_id.strip() if database_id and database_id.strip() else DEFAULT_D1_DATABASE_ID
     try:
         conn = D1Connection(account_id=account_id, database_id=database_id, api_token=api_token)
         cur = conn.execute("SELECT 1 AS connected")
@@ -203,9 +241,9 @@ def test_d1_connection(account_id: str, database_id: str, api_token: str) -> dic
 # ── Database Connection Resolver ─────────────────────────────────────────────
 
 def get_db():
-    """Get database connection: Cloudflare D1 if configured, otherwise local SQLite."""
+    """Get database connection: Cloudflare D1 if configured and active, otherwise local SQLite."""
     d1_cfg = get_d1_config()
-    if d1_cfg:
+    if d1_cfg and d1_cfg.get("active"):
         return D1Connection(
             account_id=d1_cfg["account_id"],
             database_id=d1_cfg["database_id"],
@@ -217,6 +255,289 @@ def get_db():
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+def migrate_local_to_d1(exclude_keys=("NTPASS",)) -> dict:
+    """Smart-merge all local data from SQLite (curlix.db) to Cloudflare D1.
+
+    Uses natural keys to update existing records or insert new ones without ID collisions:
+    - env_vars: matched on (user_id, key)
+    - saved_requests: matched on (user_id, name)
+    - collections: matched on (user_id, name)
+    - flows: matched on flow UUID
+    - flow_runs: matched on run UUID
+    - users: matched on user UUID
+    - history: deduplicated on (user_id, method, url, created_at)
+    Records existing in Cloudflare D1 that are not in local are safely preserved.
+    """
+    d1_cfg = get_d1_config()
+    if not d1_cfg:
+        raise RuntimeError("Cloudflare D1 credentials are not configured.")
+
+    if not os.path.isfile(DB_PATH):
+        raise RuntimeError(f"Local database not found at {DB_PATH}")
+
+    local_conn = sqlite3.connect(DB_PATH)
+    local_conn.row_factory = sqlite3.Row
+    d1_conn = D1Connection(d1_cfg["account_id"], d1_cfg["database_id"], d1_cfg["api_token"])
+
+    # Ensure tables and indexes exist on D1
+    d1_conn.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            role TEXT DEFAULT 'user',
+            username TEXT UNIQUE,
+            password_hash TEXT,
+            env_salt TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS user_aliases (
+            user_id TEXT PRIMARY KEY,
+            handle TEXT UNIQUE NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        );
+        CREATE TABLE IF NOT EXISTS saved_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            name TEXT,
+            method TEXT,
+            url TEXT,
+            headers TEXT,
+            body TEXT,
+            tags TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            cookies TEXT,
+            ai_desc TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            name TEXT,
+            method TEXT,
+            url TEXT,
+            request_headers TEXT,
+            request_body TEXT,
+            response_status INTEGER,
+            response_headers TEXT,
+            response_body TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            request_cookies TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS env_vars (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            iv TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            request_ids TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS flows (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            graph TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS flow_runs (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            flow_id TEXT NOT NULL,
+            flow_name TEXT,
+            ok INTEGER,
+            results TEXT,
+            started_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_saved_requests_user ON saved_requests(user_id);
+        CREATE INDEX IF NOT EXISTS idx_history_user ON history(user_id);
+        CREATE INDEX IF NOT EXISTS idx_env_vars_user ON env_vars(user_id);
+        CREATE INDEX IF NOT EXISTS idx_aliases_handle ON user_aliases(handle);
+        CREATE INDEX IF NOT EXISTS idx_flow_runs_flow ON flow_runs(flow_id);
+    """)
+
+    report = {}
+
+    # 1. users: match on id
+    local_users = local_conn.execute("SELECT id, role, username, password_hash, env_salt, created_at FROM users").fetchall()
+    d1_users = {u["id"]: u for u in d1_conn.execute("SELECT id, role, username FROM users").fetchall()}
+    users_merged = 0
+    for u in local_users:
+        if u["id"] in d1_users:
+            d1_conn.execute(
+                "UPDATE users SET role = ?, username = ?, password_hash = ?, env_salt = ? WHERE id = ?",
+                (u["role"], u["username"], u["password_hash"], u["env_salt"], u["id"])
+            )
+        else:
+            d1_conn.execute(
+                "INSERT INTO users (id, role, username, password_hash, env_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (u["id"], u["role"], u["username"], u["password_hash"], u["env_salt"], u["created_at"])
+            )
+        users_merged += 1
+    report["users"] = users_merged
+
+    # 2. user_aliases: match on user_id
+    local_aliases = local_conn.execute("SELECT user_id, handle FROM user_aliases").fetchall()
+    for a in local_aliases:
+        d1_conn.execute(
+            "INSERT OR REPLACE INTO user_aliases (user_id, handle) VALUES (?, ?)",
+            (a["user_id"], a["handle"])
+        )
+    report["user_aliases"] = len(local_aliases)
+
+    # 3. settings: match on key
+    local_settings = local_conn.execute("SELECT key, value FROM settings").fetchall()
+    for s in local_settings:
+        d1_conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (s["key"], s["value"])
+        )
+    report["settings"] = len(local_settings)
+
+    # 4. env_vars: SMART MERGE on (user_id, key) — excludes exclude_keys (e.g. NTPASS)
+    excluded = list(exclude_keys)
+    if excluded:
+        placeholders = ",".join("?" for _ in excluded)
+        sql_vars = f"SELECT id, user_id, key, value, iv FROM env_vars WHERE key NOT IN ({placeholders})"
+        local_vars = local_conn.execute(sql_vars, tuple(excluded)).fetchall()
+    else:
+        local_vars = local_conn.execute("SELECT id, user_id, key, value, iv FROM env_vars").fetchall()
+
+    d1_vars_map = {(v["user_id"], v["key"]): v["id"] for v in d1_conn.execute("SELECT id, user_id, key FROM env_vars").fetchall()}
+    vars_updated = 0
+    vars_inserted = 0
+    for v in local_vars:
+        pair = (v["user_id"], v["key"])
+        if pair in d1_vars_map:
+            d1_id = d1_vars_map[pair]
+            d1_conn.execute(
+                "UPDATE env_vars SET value = ?, iv = ? WHERE id = ?",
+                (v["value"], v["iv"], d1_id)
+            )
+            vars_updated += 1
+        else:
+            d1_conn.execute(
+                "INSERT INTO env_vars (user_id, key, value, iv) VALUES (?, ?, ?, ?)",
+                (v["user_id"], v["key"], v["value"], v["iv"])
+            )
+            vars_inserted += 1
+    report["env_vars"] = vars_updated + vars_inserted
+    report["env_vars_updated"] = vars_updated
+    report["env_vars_new"] = vars_inserted
+
+    # 5. saved_requests: SMART MERGE on (user_id, name)
+    local_saved = local_conn.execute(
+        "SELECT id, user_id, name, method, url, headers, body, tags, created_at, updated_at, cookies, ai_desc FROM saved_requests"
+    ).fetchall()
+    d1_reqs_map = {(r["user_id"], r["name"]): r["id"] for r in d1_conn.execute("SELECT id, user_id, name FROM saved_requests").fetchall()}
+    reqs_updated = 0
+    reqs_inserted = 0
+    for r in local_saved:
+        pair = (r["user_id"], r["name"])
+        if pair in d1_reqs_map:
+            d1_id = d1_reqs_map[pair]
+            d1_conn.execute(
+                "UPDATE saved_requests SET method = ?, url = ?, headers = ?, body = ?, tags = ?, updated_at = ?, cookies = ?, ai_desc = ? WHERE id = ?",
+                (r["method"], r["url"], r["headers"], r["body"], r["tags"], r["updated_at"], r["cookies"], r["ai_desc"], d1_id)
+            )
+            reqs_updated += 1
+        else:
+            d1_conn.execute(
+                "INSERT INTO saved_requests (user_id, name, method, url, headers, body, tags, created_at, updated_at, cookies, ai_desc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (r["user_id"], r["name"], r["method"], r["url"], r["headers"], r["body"], r["tags"], r["created_at"], r["updated_at"], r["cookies"], r["ai_desc"])
+            )
+            reqs_inserted += 1
+    report["saved_requests"] = reqs_updated + reqs_inserted
+    report["saved_requests_updated"] = reqs_updated
+    report["saved_requests_new"] = reqs_inserted
+
+    # 6. collections: SMART MERGE on (user_id, name)
+    local_cols = local_conn.execute("SELECT id, user_id, name, request_ids, created_at FROM collections").fetchall()
+    d1_cols_map = {(c["user_id"], c["name"]): c["id"] for c in d1_conn.execute("SELECT id, user_id, name FROM collections").fetchall()}
+    for c in local_cols:
+        pair = (c["user_id"], c["name"])
+        if pair in d1_cols_map:
+            d1_id = d1_cols_map[pair]
+            d1_conn.execute("UPDATE collections SET request_ids = ? WHERE id = ?", (c["request_ids"], d1_id))
+        else:
+            d1_conn.execute(
+                "INSERT INTO collections (user_id, name, request_ids, created_at) VALUES (?, ?, ?, ?)",
+                (c["user_id"], c["name"], c["request_ids"], c["created_at"])
+            )
+    report["collections"] = len(local_cols)
+
+    # 7. flows: SMART MERGE on UUID id
+    local_flows = local_conn.execute("SELECT id, user_id, name, graph, created_at, updated_at FROM flows").fetchall()
+    d1_flows_set = {f["id"] for f in d1_conn.execute("SELECT id FROM flows").fetchall()}
+    flows_updated = 0
+    flows_inserted = 0
+    for f in local_flows:
+        if f["id"] in d1_flows_set:
+            d1_conn.execute(
+                "UPDATE flows SET name = ?, graph = ?, updated_at = ? WHERE id = ?",
+                (f["name"], f["graph"], f["updated_at"], f["id"])
+            )
+            flows_updated += 1
+        else:
+            d1_conn.execute(
+                "INSERT INTO flows (id, user_id, name, graph, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (f["id"], f["user_id"], f["name"], f["graph"], f["created_at"], f["updated_at"])
+            )
+            flows_inserted += 1
+    report["flows"] = flows_updated + flows_inserted
+    report["flows_updated"] = flows_updated
+    report["flows_new"] = flows_inserted
+
+    # 8. flow_runs: SMART MERGE on UUID id
+    local_runs = local_conn.execute("SELECT id, user_id, flow_id, flow_name, ok, results, started_at FROM flow_runs").fetchall()
+    d1_runs_set = {r["id"] for r in d1_conn.execute("SELECT id FROM flow_runs").fetchall()}
+    runs_added = 0
+    for fr in local_runs:
+        if fr["id"] not in d1_runs_set:
+            d1_conn.execute(
+                "INSERT INTO flow_runs (id, user_id, flow_id, flow_name, ok, results, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (fr["id"], fr["user_id"], fr["flow_id"], fr["flow_name"], fr["ok"], fr["results"], fr["started_at"])
+            )
+            runs_added += 1
+    report["flow_runs"] = len(local_runs)
+    report["flow_runs_new"] = runs_added
+
+    # 9. history: DEDUPLICATE on (user_id, method, url, created_at)
+    local_hist = local_conn.execute(
+        "SELECT id, user_id, name, method, url, request_headers, request_body, response_status, response_headers, response_body, created_at, request_cookies FROM history ORDER BY id ASC"
+    ).fetchall()
+    d1_hist_set = {(h["user_id"], h["method"], h["url"], h["created_at"]) for h in d1_conn.execute("SELECT user_id, method, url, created_at FROM history ORDER BY id DESC LIMIT 500").fetchall()}
+    hist_added = 0
+    for h in local_hist:
+        sig = (h["user_id"], h["method"], h["url"], h["created_at"])
+        if sig not in d1_hist_set:
+            d1_conn.execute(
+                "INSERT INTO history (user_id, name, method, url, request_headers, request_body, response_status, response_headers, response_body, created_at, request_cookies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (h["user_id"], h["name"], h["method"], h["url"], h["request_headers"], h["request_body"], h["response_status"], h["response_headers"], h["response_body"], h["created_at"], h["request_cookies"])
+            )
+            d1_hist_set.add(sig)
+            hist_added += 1
+    report["history"] = len(local_hist)
+    report["history_new"] = hist_added
+
+    local_conn.close()
+    return report
 
 
 def init_db():

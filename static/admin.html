@@ -55,6 +55,86 @@
     .role-admin { color: var(--green); font-weight: 600; }
     .role-user { color: var(--text-dim); }
 
+    /* Material Block / Card Styles */
+    .mat-container { max-width: 960px; margin: 0 auto; }
+    .mat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 24px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    }
+    .mat-card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .mat-header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .mat-icon-badge {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      flex-shrink: 0;
+    }
+    .mat-icon-badge.blue   { background: rgba(25, 113, 194, 0.12); color: var(--accent); }
+    .mat-icon-badge.purple { background: rgba(132, 94, 247, 0.12); color: #845ef7; }
+    .mat-icon-badge.orange { background: rgba(247, 103, 7, 0.12); color: #f76707; }
+    .mat-icon-badge.green  { background: rgba(47, 158, 68, 0.12); color: var(--green); }
+
+    .mat-card-title { font-size: 16px; font-weight: 600; color: var(--text); margin: 0; }
+    .mat-card-subtitle { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+    .mat-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .mat-card-actions {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 10px;
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .mat-select {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    .mat-select:focus { border-color: var(--accent); }
+    .mat-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
     /* Forms */
     .form-group { margin-bottom: 16px; }
     .form-group label { display: block; margin-bottom: 6px; font-size: 13px; color: var(--text-dim); }
@@ -84,13 +164,19 @@
       <input id="login-pass" type="password" placeholder="Password" />
       <button id="login-btn" class="btn-primary" onclick="doLogin()">Login</button>
       <div id="login-error" class="login-error hidden"></div>
+      <div style="margin-top: 16px; text-align: center;">
+        <a href="/" style="color: var(--text-dim); font-size: 13px; text-decoration: none;">← Back to Curlix</a>
+      </div>
     </div>
   </div>
 
   <!-- Admin panel -->
   <div id="admin-panel" class="admin-panel">
     <div class="header">
-      <h1>⚙️ Admin Panel</h1>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <a href="/" class="btn-small" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;" title="Back to Curlix">← Back to App</a>
+        <h1>⚙️ Admin Panel</h1>
+      </div>
       <div class="header-actions">
         <button class="btn-small" onclick="toggleTheme()">🌙</button>
         <button class="btn-small" onclick="doLogout()">Logout</button>
@@ -98,117 +184,227 @@
     </div>
 
     <div class="tabs">
-      <button class="tab-btn active" data-tab="tab-ai">AI Settings</button>
-      <button class="tab-btn" data-tab="tab-users">Users</button>
-      <button class="tab-btn" data-tab="tab-create">Create User</button>
+      <button class="tab-btn active" data-tab="tab-settings">⚙️ Settings</button>
+      <button class="tab-btn" data-tab="tab-users">👥 Users</button>
+      <button class="tab-btn" data-tab="tab-create">➕ Create User</button>
     </div>
 
-    <!-- AI Settings tab -->
-    <div id="tab-ai" class="tab-content active">
-      <h3 style="margin-bottom: 16px;">AI Configuration (shared across all users)</h3>
-      <div class="form-group">
-        <label>API Base URL</label>
-        <input id="ai-base" type="text" placeholder="https://api.openai.com/v1" />
-      </div>
-      <div class="form-group">
-        <label>API Key</label>
-        <input id="ai-key" type="password" placeholder="sk-..." />
-      </div>
-      <div class="form-group">
-        <label>Model</label>
-        <input id="ai-model" type="text" placeholder="gpt-4o-mini" />
-      </div>
-      <div class="form-group">
-        <label>API Version</label>
-        <input id="ai-version" type="text" placeholder="2025-01-01-preview" />
-      </div>
-      <div class="form-group">
-        <label>Call AI API</label>
-        <select id="ai-call" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:14px;max-width:400px">
-          <option value="responses">Responses (/responses)</option>
-          <option value="completions">Completions (/chat/completions)</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label>Response Style</label>
-        <select id="ai-style" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:14px;max-width:400px">
-          <option value="strict_json">Strict JSON</option>
-          <option value="compact">Compact</option>
-          <option value="detailed">Detailed</option>
-        </select>
-      </div>
+    <!-- Main Settings Tab (Material Blocks) -->
+    <div id="tab-settings" class="tab-content active">
+      <div class="mat-container">
 
-      <hr style="border-color: var(--border); margin: 24px 0;" />
+        <!-- Block 1: Database & Cloudflare D1 Storage -->
+        <div class="mat-card">
+          <div class="mat-card-header">
+            <div class="mat-header-left">
+              <div class="mat-icon-badge blue">💾</div>
+              <div>
+                <h3 class="mat-card-title">Database &amp; Storage</h3>
+                <div class="mat-card-subtitle">Choose between fast local SQLite disk storage or Cloudflare D1 cloud database.</div>
+              </div>
+            </div>
+            <div id="d1-status-badge" class="mat-badge">
+              Mode: <b>Local SQLite</b> (0ms latency)
+            </div>
+          </div>
 
-      <h3 style="margin-bottom: 8px;">Cloudflare D1 Database</h3>
-      <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px; line-height: 1.4;">
-        Connect to a free remote Cloudflare D1 (SQLite) database so your saved requests, flows, and accounts persist across all your machines without needing a VPS.
-      </p>
-      <div id="d1-status-badge" style="font-size: 13px; margin-bottom: 12px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); display: inline-block;">
-        Mode: <b>Local SQLite</b>
-      </div>
-      <div class="form-group">
-        <label>Cloudflare Account ID</label>
-        <input id="d1-account-id" type="text" placeholder="e.g. 0123456789abcdef0123456789abcdef" />
-      </div>
-      <div class="form-group">
-        <label>D1 Database ID</label>
-        <input id="d1-database-id" type="text" placeholder="e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
-      </div>
-      <div class="form-group">
-        <label>Cloudflare API Token</label>
-        <input id="d1-api-token" type="password" placeholder="Cloudflare API Token with D1 Edit permission" />
-      </div>
-      <div style="display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap;">
-        <button type="button" class="btn-sm" onclick="doTestD1()">Test Connection</button>
-        <button type="button" class="btn-primary" onclick="doSaveD1()">Connect to D1</button>
-        <button type="button" class="btn-sm btn-danger" id="d1-disconnect-btn" onclick="doDisconnectD1()" style="display:none;">Disconnect &amp; Use Local SQLite</button>
-      </div>
-      <div id="d1-msg" style="margin-top: 10px; font-size: 13px;" class="hidden"></div>
+          <!-- Mode Switcher Block -->
+          <div style="background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+              <div>
+                <div style="font-size: 13px; font-weight: 600;">Active Live Database</div>
+                <div style="font-size: 12px; color: var(--text-dim); margin-top: 2px;">
+                  Local SQLite is recommended for daily work (instant 0ms response). Switch to D1 when you want remote cloud access.
+                </div>
+              </div>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn-sm btn-primary" id="btn-mode-local" onclick="doSetDbMode('local')">Use Local SQLite (Fast)</button>
+                <button type="button" class="btn-sm" id="btn-mode-d1" onclick="doSetDbMode('d1')">Use Cloudflare D1 (Cloud)</button>
+              </div>
+            </div>
+          </div>
 
-      <hr style="border-color: var(--border); margin: 24px 0;" />
+          <!-- On-Demand Smart Migration Box -->
+          <div id="d1-migration-box" style="background: rgba(47, 158, 68, 0.08); border: 1px solid rgba(47, 158, 68, 0.25); border-radius: var(--radius); padding: 16px; margin-bottom: 20px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+              <div>
+                <div style="font-weight: 600; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 6px;">
+                  <span>🚀</span> Smart Migration to Cloudflare D1
+                </div>
+                <div style="font-size: 12px; color: var(--text-dim); margin-top: 4px; line-height: 1.4;">
+                  Merges all local requests, flows, history, and users into Cloudflare D1 using natural keys. Never collides with data created on other machines. (Sensitive keys like <code>NTPASS</code> are excluded).
+                </div>
+              </div>
+              <button type="button" class="btn-primary" onclick="doMigrateToD1()" style="background:#2b8a3e; border-color:#2b8a3e; white-space:nowrap; padding: 9px 16px;">
+                Migrate Local DB to D1
+              </button>
+            </div>
+          </div>
 
-      <h3 style="margin-bottom: 16px;">Admin Credentials</h3>
-      <div class="form-group">
-        <label>Admin Username</label>
-        <input id="admin-user" type="text" placeholder="admin" />
-      </div>
-      <div class="form-group">
-        <label>New Password (leave blank to keep current)</label>
-        <input id="admin-pass" type="password" placeholder="new password" />
-      </div>
+          <!-- D1 Credentials Grid -->
+          <div class="mat-grid-2">
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Cloudflare Account ID (Pre-configured)</label>
+              <input id="d1-account-id" type="text" value="94ccb06b5dae99c1455332dfb8f47530" style="max-width:none;" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>D1 Database ID (Pre-configured)</label>
+              <input id="d1-database-id" type="text" value="666714b9-e300-4b25-8cd5-c28a9bda3047" style="max-width:none;" />
+            </div>
+          </div>
+          <div class="form-group" style="margin-top: 14px; margin-bottom:0;">
+            <label>Cloudflare API Token <span style="color:var(--accent)">*</span></label>
+            <input id="d1-api-token" type="password" placeholder="Enter Cloudflare API Token (D1 Edit permission)" style="max-width:none;" />
+          </div>
 
-      <div style="margin-top: 20px;">
-        <button class="btn-primary" onclick="doSaveSettings()">Save Settings</button>
+          <div class="mat-card-actions">
+            <div id="d1-msg" style="font-size: 13px; margin-right: auto;" class="hidden"></div>
+            <button type="button" class="btn-small" onclick="doTestD1()">Test Connection</button>
+            <button type="button" class="btn-primary" onclick="doSaveD1()">Save D1 Credentials</button>
+            <button type="button" class="btn-danger" id="d1-disconnect-btn" onclick="doDisconnectD1()" style="display:none;">Remove Config</button>
+          </div>
+        </div>
+
+        <!-- Block 2: AI Assistant Configuration -->
+        <div class="mat-card">
+          <div class="mat-card-header">
+            <div class="mat-header-left">
+              <div class="mat-icon-badge purple">🤖</div>
+              <div>
+                <h3 class="mat-card-title">AI Assistant Configuration</h3>
+                <div class="mat-card-subtitle">Global OpenAI-compatible endpoint used for generating and auto-filling HTTP requests.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mat-grid-2">
+            <div class="form-group">
+              <label>API Base URL</label>
+              <input id="ai-base" type="text" placeholder="https://api.openai.com/v1" style="max-width:none;" />
+            </div>
+            <div class="form-group">
+              <label>API Key</label>
+              <input id="ai-key" type="password" placeholder="sk-..." style="max-width:none;" />
+            </div>
+            <div class="form-group">
+              <label>Model</label>
+              <input id="ai-model" type="text" placeholder="gpt-4o-mini" style="max-width:none;" />
+            </div>
+            <div class="form-group">
+              <label>API Version</label>
+              <input id="ai-version" type="text" placeholder="2025-01-01-preview" style="max-width:none;" />
+            </div>
+            <div class="form-group">
+              <label>Call API Endpoint</label>
+              <select id="ai-call" class="mat-select">
+                <option value="responses">Responses (/responses)</option>
+                <option value="completions">Completions (/chat/completions)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Response Style</label>
+              <select id="ai-style" class="mat-select">
+                <option value="strict_json">Strict JSON</option>
+                <option value="compact">Compact</option>
+                <option value="detailed">Detailed</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="mat-card-actions">
+            <div id="save-ai-msg" style="font-size: 13px; margin-right: auto;" class="hidden"></div>
+            <button type="button" class="btn-primary" onclick="doSaveAiSettings()">Save AI Settings</button>
+          </div>
+        </div>
+
+        <!-- Block 3: Admin Security & Account -->
+        <div class="mat-card">
+          <div class="mat-card-header">
+            <div class="mat-header-left">
+              <div class="mat-icon-badge orange">🔒</div>
+              <div>
+                <h3 class="mat-card-title">Admin Account Security</h3>
+                <div class="mat-card-subtitle">Credentials for accessing this administration control panel.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mat-grid-2">
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Admin Username</label>
+              <input id="admin-user" type="text" placeholder="admin" style="max-width:none;" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>New Password (leave blank to keep current)</label>
+              <input id="admin-pass" type="password" placeholder="Enter new password" style="max-width:none;" />
+            </div>
+          </div>
+
+          <div class="mat-card-actions">
+            <div id="save-admin-msg" style="font-size: 13px; margin-right: auto;" class="hidden"></div>
+            <button type="button" class="btn-primary" onclick="doSaveAdminCredentials()">Update Admin Credentials</button>
+          </div>
+        </div>
+
       </div>
-      <div id="save-msg" style="color: var(--green); margin-top: 10px; font-size: 13px;" class="hidden">Settings saved.</div>
     </div>
 
-    <!-- Users tab -->
+    <!-- Users Tab -->
     <div id="tab-users" class="tab-content">
-      <h3 style="margin-bottom: 16px;">Manage Users</h3>
-      <table id="users-table">
-        <thead><tr><th>UUID</th><th>Handle</th><th>Role</th><th>Created</th><th>Actions</th></tr></thead>
-        <tbody id="users-tbody"></tbody>
-      </table>
-      <div id="users-loading" style="color: var(--text-dim); padding: 40px; text-align: center;">Loading...</div>
+      <div class="mat-container">
+        <div class="mat-card">
+          <div class="mat-card-header">
+            <div class="mat-header-left">
+              <div class="mat-icon-badge blue">👥</div>
+              <div>
+                <h3 class="mat-card-title">Registered Users</h3>
+                <div class="mat-card-subtitle">Manage user accounts and administrative roles across Curlix.</div>
+              </div>
+            </div>
+            <button class="btn-sm btn-primary" onclick="document.querySelector('[data-tab=\'tab-create\']').click()">+ New User</button>
+          </div>
+          <table id="users-table">
+            <thead><tr><th>UUID</th><th>Handle</th><th>Role</th><th>Created</th><th>Actions</th></tr></thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+          <div id="users-loading" style="color: var(--text-dim); padding: 40px; text-align: center;">Loading users...</div>
+        </div>
+      </div>
     </div>
 
-    <!-- Create user tab -->
+    <!-- Create User Tab -->
     <div id="tab-create" class="tab-content">
-      <h3 style="margin-bottom: 16px;">Create New User</h3>
-      <div class="form-row">
-        <input id="new-user" type="text" placeholder="Username" />
-        <input id="new-pass" type="password" placeholder="Password" />
+      <div class="mat-container" style="max-width: 600px;">
+        <div class="mat-card">
+          <div class="mat-card-header">
+            <div class="mat-header-left">
+              <div class="mat-icon-badge green">➕</div>
+              <div>
+                <h3 class="mat-card-title">Create New User</h3>
+                <div class="mat-card-subtitle">Add a new user account with dedicated workspace and credentials.</div>
+              </div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Username</label>
+            <input id="new-user" type="text" placeholder="Enter username" style="max-width:none;" />
+          </div>
+          <div class="form-group">
+            <label>Initial Password</label>
+            <input id="new-pass" type="password" placeholder="Enter password" style="max-width:none;" />
+          </div>
+          <div class="form-group">
+            <label>Role</label>
+            <select id="new-role" class="mat-select">
+              <option value="user">User (Standard workbench access)</option>
+              <option value="admin">Admin (Full panel access)</option>
+            </select>
+          </div>
+          <div class="mat-card-actions">
+            <button class="btn-primary" onclick="doCreateUser()">Create User</button>
+          </div>
+        </div>
       </div>
-      <div class="form-group">
-        <label>Role</label>
-        <select id="new-role" style="padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:14px;">
-          <option value="user">user</option>
-          <option value="admin">admin</option>
-        </select>
-      </div>
-      <button class="btn-primary" onclick="doCreateUser()">Create User</button>
     </div>
   </div>
 
@@ -369,30 +565,95 @@
         const d = await r.json();
         const badge = document.getElementById('d1-status-badge');
         const discBtn = document.getElementById('d1-disconnect-btn');
-        if (d.mode === 'd1') {
-          badge.innerHTML = `<span style="color:var(--green)">● Connected to Cloudflare D1</span> (${d.source})`;
+        const migBox = document.getElementById('d1-migration-box');
+        const btnLocal = document.getElementById('btn-mode-local');
+        const btnD1 = document.getElementById('btn-mode-d1');
+
+        if (d.configured) {
           document.getElementById('d1-account-id').value = d.account_id || '';
           document.getElementById('d1-database-id').value = d.database_id || '';
           if (d.api_token_preview) {
             document.getElementById('d1-api-token').placeholder = 'Token configured (' + d.api_token_preview + ')';
           }
           if (discBtn) discBtn.style.display = (d.source === 'file') ? 'inline-block' : 'none';
+          if (migBox) migBox.style.display = 'block';
+
+          if (d.active_mode === 'd1') {
+            badge.innerHTML = `<span style="color:var(--green)">● Cloudflare D1 (Cloud Active)</span>`;
+            if (btnLocal) { btnLocal.classList.remove('btn-primary'); btnLocal.disabled = false; }
+            if (btnD1) { btnD1.classList.add('btn-primary'); btnD1.disabled = true; }
+          } else {
+            badge.innerHTML = `<span style="color:#339af0">● Local SQLite (Fast — 0ms latency)</span>`;
+            if (btnLocal) { btnLocal.classList.add('btn-primary'); btnLocal.disabled = true; }
+            if (btnD1) { btnD1.classList.remove('btn-primary'); btnD1.disabled = false; }
+          }
         } else {
           badge.innerHTML = `Mode: <b>Local SQLite</b> (curlix.db)`;
           if (discBtn) discBtn.style.display = 'none';
+          if (migBox) migBox.style.display = 'none';
+          if (btnD1) btnD1.disabled = true;
+          if (btnLocal) btnLocal.disabled = true;
         }
       } catch (e) {
         console.warn('Failed to load D1 status:', e);
       }
     }
 
+    async function doSetDbMode(mode) {
+      showToast(`Switching to ${mode.toUpperCase()}...`, 'info');
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-set-mode', {
+          method: 'POST',
+          body: JSON.stringify({ mode }),
+        });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          showToast(d.message || `Switched to ${mode}`, 'success');
+          loadD1Status();
+          loadUsers();
+        } else {
+          showToast(d.detail || 'Failed to switch database mode', 'error');
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
+    }
+
+    async function doMigrateToD1() {
+      if (!confirm('Migrate all local requests, flows, and users to Cloudflare D1?\\n\\n(Sensitive keys like NTPASS will be automatically excluded).')) return;
+      showToast('Migrating local data to Cloudflare D1...', 'info');
+      try {
+        const r = await apiFetch(API_BASE + '/api/admin/d1-migrate', {
+          method: 'POST',
+          body: JSON.stringify({ exclude_keys: ['NTPASS'] }),
+        });
+        const d = await r.json();
+        const msg = document.getElementById('d1-msg');
+        if (r.ok && d.ok) {
+          const m = d.migrated || {};
+          const summary = `Successfully migrated: ${m.saved_requests || 0} requests, ${m.flows || 0} flows, ${m.flow_runs || 0} runs, ${m.env_vars || 0} env vars (NTPASS excluded).`;
+          msg.textContent = summary;
+          msg.style.color = 'var(--green)';
+          msg.classList.remove('hidden');
+          showToast(summary, 'success');
+        } else {
+          msg.textContent = d.detail || d.message || 'Migration failed';
+          msg.style.color = 'var(--red)';
+          msg.classList.remove('hidden');
+          showToast(msg.textContent, 'error');
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
+    }
+
     async function doTestD1() {
-      const acc = document.getElementById('d1-account-id').value.trim();
-      const dbId = document.getElementById('d1-database-id').value.trim();
+      const acc = document.getElementById('d1-account-id').value.trim() || '94ccb06b5dae99c1455332dfb8f47530';
+      const dbId = document.getElementById('d1-database-id').value.trim() || '666714b9-e300-4b25-8cd5-c28a9bda3047';
       const tok = document.getElementById('d1-api-token').value.trim();
       const msg = document.getElementById('d1-msg');
-      if (!acc || !dbId || !tok) {
-        showToast('Account ID, Database ID, and API Token are all required', 'error');
+      if (!tok) {
+        showToast('Please enter your Cloudflare API Token', 'error');
         return;
       }
       showToast('Testing D1 connection...', 'info');
@@ -419,12 +680,12 @@
     }
 
     async function doSaveD1() {
-      const acc = document.getElementById('d1-account-id').value.trim();
-      const dbId = document.getElementById('d1-database-id').value.trim();
+      const acc = document.getElementById('d1-account-id').value.trim() || '94ccb06b5dae99c1455332dfb8f47530';
+      const dbId = document.getElementById('d1-database-id').value.trim() || '666714b9-e300-4b25-8cd5-c28a9bda3047';
       const tok = document.getElementById('d1-api-token').value.trim();
       const msg = document.getElementById('d1-msg');
-      if (!acc || !dbId || !tok) {
-        showToast('Account ID, Database ID, and API Token are all required', 'error');
+      if (!tok) {
+        showToast('Please enter your Cloudflare API Token', 'error');
         return;
       }
       showToast('Connecting to D1 and initializing tables...', 'info');
@@ -465,7 +726,7 @@
       }
     }
 
-    async function doSaveSettings() {
+    async function doSaveAiSettings() {
       const data = {
         ai_base: document.getElementById('ai-base').value,
         ai_key: document.getElementById('ai-key').value,
@@ -474,30 +735,61 @@
         ai_version: document.getElementById('ai-version').value,
         ai_response_style: document.getElementById('ai-style').value,
       };
-      // Only send admin credential fields when non-empty — backend treats
-      // their presence as a credential-change request and returns early,
-      // skipping AI config save.
-      const adminUser = document.getElementById('admin-user').value.trim();
-      const adminPass = document.getElementById('admin-pass').value;
-      if (adminUser) data.admin_username = adminUser;
-      if (adminPass) data.admin_password = adminPass;
-      const msgEl = document.getElementById('save-msg');
+      const msgEl = document.getElementById('save-ai-msg');
 
       try {
         const r = await apiFetch(API_BASE + '/api/settings', {
           method: 'POST',
           body: JSON.stringify(data),
         });
-        if (r.ok) {
-          msgEl.textContent = 'Settings saved.';
+        if (r && r.ok) {
+          msgEl.textContent = 'AI Settings saved successfully.';
+          msgEl.style.color = 'var(--green)';
           msgEl.classList.remove('hidden');
-          setTimeout(() => msgEl.classList.add('hidden'), 2000);
-          showToast('Settings saved', 'success');
-          document.getElementById('admin-pass').value = '';
+          setTimeout(() => msgEl.classList.add('hidden'), 2500);
+          showToast('AI Settings saved', 'success');
+        } else {
+          showToast('Failed to save AI settings', 'error');
         }
       } catch (e) {
         showToast('Save failed: ' + e.message, 'error');
       }
+    }
+
+    async function doSaveAdminCredentials() {
+      const adminUser = document.getElementById('admin-user').value.trim();
+      const adminPass = document.getElementById('admin-pass').value;
+      if (!adminUser && !adminPass) {
+        showToast('Please provide a username or password to update', 'error');
+        return;
+      }
+      const data = {};
+      if (adminUser) data.admin_username = adminUser;
+      if (adminPass) data.admin_password = adminPass;
+      const msgEl = document.getElementById('save-admin-msg');
+
+      try {
+        const r = await apiFetch(API_BASE + '/api/settings', {
+          method: 'POST',
+          body: JSON.stringify(data),
+        });
+        if (r && r.ok) {
+          msgEl.textContent = 'Admin credentials updated successfully.';
+          msgEl.style.color = 'var(--green)';
+          msgEl.classList.remove('hidden');
+          setTimeout(() => msgEl.classList.add('hidden'), 2500);
+          showToast('Admin credentials updated', 'success');
+          document.getElementById('admin-pass').value = '';
+        } else {
+          showToast('Failed to update credentials', 'error');
+        }
+      } catch (e) {
+        showToast('Update failed: ' + e.message, 'error');
+      }
+    }
+
+    function doSaveSettings() {
+      doSaveAiSettings();
     }
 
     // Users
