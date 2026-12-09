@@ -123,7 +123,7 @@ Forgot the password? Reset it:
 2. The browser generates a client-side authentication token (`auth_key`) via PBKDF2 — your plaintext password **never touches the network or the server**.
 3. Environment variables are encrypted client-side using **AES-256-GCM** before being saved to the database.
 4. Log in from any browser: your credentials regenerate your local keys and seamlessly decrypt your vault.
-5. In **Settings (⚙️) $\rightarrow$ Account**, you can configure a **Quick PIN** for fast unlocking, change your password with zero data loss, or lock your environment immediately.
+5. In **Settings (⚙️) → Account**, you can configure a **Quick PIN** for fast unlocking, change your password with zero data loss, or lock your environment immediately.
 
 ### Proxy & Corporate Auth
 
@@ -223,7 +223,7 @@ By default, Curlix stores all data in a local `curlix.db` file next to the appli
 You can connect Curlix to a free Cloudflare D1 (SQLite) database over HTTP so your saved requests, flows, history, and accounts persist across all your machines and `.exe` instances without needing a VPS:
 
 - **Option A: Via Admin Panel (Recommended)**:
-  1. Open the Admin Panel at **`http://localhost:5555/admin`** $\rightarrow$ **Settings** tab.
+  1. Open the Admin Panel at **`http://localhost:5555/admin`** → **Settings** tab.
   2. Under the **Cloudflare D1 Database** section, enter:
      - **Cloudflare Account ID**
      - **D1 Database ID**
@@ -253,12 +253,16 @@ Curlix is engineered around a **true zero-knowledge** security model where the s
 
 When you register or log in:
 1. **Authentication Token (`auth_key`)**:
-   $$\text{auth\_key} = \text{PBKDF2}(\text{password}, \text{salt}=\text{"curlix:auth:"} + \text{username}, \text{iterations}=100{,}000, \text{SHA-256})$$
+   ```
+   auth_key = PBKDF2(password, salt="curlix:auth:" + username, iterations=100,000, hash=SHA-256)
+   ```
    - The browser sends **only** `auth_key` to the server for authentication (`/api/user/login` and `/api/user/register`).
    - The server stores and verifies `hash_password(auth_key)`.
    - **Your plaintext master password never touches the network or server.**
 2. **Vault Encryption Key (`_envKey`)**:
-   $$\text{\_envKey} = \text{PBKDF2}(\text{password}, \text{salt}=\text{env\_salt}, \text{iterations}=200{,}000, \text{SHA-256})$$
+   ```
+   _envKey = PBKDF2(password, salt=env_salt, iterations=200,000, hash=SHA-256)
+   ```
    - The browser derives this 256-bit AES-GCM key locally to encrypt and decrypt environment variables.
    - The key stays strictly in local browser memory and is **never sent to the server**.
    - Even if the SQLite database is stolen or inspected, the server has no mathematical way to derive `_envKey` or decrypt the stored ciphertext.
@@ -283,7 +287,7 @@ When you register or log in:
 
 ### Rate-Limited Quick PIN Unlock
 
-- Users can configure an optional **4–12 digit Quick PIN** in **Settings $\rightarrow$ Account**.
+- Users can configure an optional **4–12 digit Quick PIN** in **Settings → Account**.
 - The browser derives an AES key from the PIN via PBKDF2 (`100,000` iterations) to encrypt the master key into a local client-side vault (`curlix:pin-vault`). The PIN is never stored or sent anywhere.
 - **Progressive rate-limiting** protects against brute-force attacks:
   - **1–2 failed attempts**: shows remaining attempts.
@@ -294,7 +298,7 @@ When you register or log in:
 
 ### Atomic Vault Re-Keying (Change Password)
 
-- Users can change their password at any time in **Settings $\rightarrow$ Account**.
+- Users can change their password at any time in **Settings → Account**.
 - The browser decrypts all environment variables using the old key, derives new authentication and encryption keys with a brand new random salt, re-encrypts all variables with fresh IVs, and submits the update to `POST /api/user/change-password`.
 - The database commits the new credentials, salt, and re-encrypted variables in a single atomic transaction with **zero data loss**.
 
