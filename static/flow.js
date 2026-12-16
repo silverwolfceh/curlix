@@ -390,6 +390,50 @@ async function drainStaging(flowList) {
 
 // ── Node CRUD ────────────────────────────────────────────────────────────────
 
+const DEFAULT_CODE_NODE_SNIPPET = `# Allowed imports: json, bs4 (BeautifulSoup). All other imports are blocked.
+import json
+from bs4 import BeautifulSoup
+
+# 1. READ INJECTED CONTEXT:
+# • status: HTTP status code int (e.g. 200)
+# • body: Raw response body string
+# • json_data: Pre-parsed JSON (dict/list) or None if not JSON
+# • headers: Response headers dict (e.g. headers.get('content-type'))
+# • cookies: Response and session cookies dict
+# • response / resp: Helper with .status_code, .ok, .text, .json(), .soup()
+# • variables: Dict of current flow variables (read {{VAR}} or set new ones)
+
+print(f"Status: {status}, Body length: {len(body)}")
+
+# 2. READ PRIOR HEADERS & COOKIES:
+content_type = headers.get('content-type', '')
+session_token = cookies.get('session_id') or cookies.get('token', '')
+
+# 3. WORK WITH JSON (if prior request returned JSON):
+if json_data:
+    user_id = json_data.get('id') or json_data.get('user_id', '')
+    variables['USER_ID'] = user_id
+    print(f"Extracted USER_ID from JSON: {user_id}")
+
+# 4. WORK WITH HTML (using BeautifulSoup):
+elif 'html' in content_type or '<html' in body:
+    soup = response.soup()  # or BeautifulSoup(body, 'html.parser')
+    page_title = soup.title.string.strip() if soup.title else ''
+    variables['PAGE_TITLE'] = page_title
+    print(f"Extracted PAGE_TITLE from HTML: {page_title}")
+
+# 5. SET / EXPORT VARIABLES FOR DOWNSTREAM NODES:
+# Option A: Mutate variables dict directly (exported as {{KEY}} downstream)
+variables['STATUS_CODE'] = status
+
+# Option B: Assign to result dict or return a dict
+# result = {'TOKEN': session_token}
+# return {'TOKEN': session_token}
+
+# Option C: Any newly assigned top-level variable auto-exports
+# extracted_val = "example"
+`;
+
 function addNode(type) {
   const id = 'n' + (++_nodeIdCounter);
   const idx = currentGraph.nodes.length;
@@ -402,7 +446,7 @@ function addNode(type) {
     node.request = { method: 'GET', url: '', headers: {}, cookies: {}, body: '' };
     node.extract = [];
   } else if (type === 'code') {
-    node.code = `# Write a complete Python script or snippet\n# Available: variables, headers, cookies, body, status, json_data, response\n# Full imports allowed: import json, re, math, base64, hashlib, requests, etc.\n\nimport json\n\n# Example: Parse previous response and set variables\nif json_data:\n    variables['TOKEN'] = json_data.get('token', '')\n    print(f"Extracted token: {variables['TOKEN']}")\n`;
+    node.code = DEFAULT_CODE_NODE_SNIPPET;
   } else {
     node.vars = [{ key: '', value: '' }];
   }
@@ -1182,7 +1226,7 @@ function formatCodeNodeVariablesText(lastRun, nodeCode) {
 }
 
 function renderCodeInspector(insp, node) {
-  node.code = node.code || `# Write a complete Python script or snippet\n# Available: variables, headers, cookies, body, status, json_data, response\n# Full imports allowed: import json, re, math, base64, hashlib, requests, etc.\n\nimport json\n\nif json_data:\n    variables['TOKEN'] = json_data.get('token', '')\n    print(f"Extracted token: {variables['TOKEN']}")\n`;
+  node.code = node.code || DEFAULT_CODE_NODE_SNIPPET;
 
   const lastRun = lastRunResults[node.id];
   let runOutputHtml = '';
@@ -1216,10 +1260,15 @@ function renderCodeInspector(insp, node) {
       <span>Disable node (skip during run)</span>
     </label>
     <div class="insp-code-hint">
-      <strong>Write full Python scripts or functions:</strong><br/>
-      &bull; <code>import json</code>, <code>re</code>, <code>base64</code>, <code>hashlib</code>, <code>requests</code>, etc.<br/>
-      &bull; Injected: <code>variables</code> (dict), <code>headers</code>, <code>cookies</code>, <code>body</code>, <code>status</code>, <code>json_data</code>, <code>response</code><br/>
-      &bull; Set vars via: <code>variables['KEY'] = val</code>, <code>result = {'KEY': val}</code>, or <code>return {'KEY': val}</code>
+      <strong>Sandboxed Python Script:</strong><br/>
+      &bull; <strong>Allowed imports:</strong> <code>import json</code>, <code>import bs4</code>, <code>from bs4 import BeautifulSoup</code> (other modules blocked).<br/>
+      &bull; <strong>Injected Context:</strong><br/>
+      &nbsp;&nbsp;&bull; <code>variables</code> <em>(dict)</em>: flow variables (read/write as <code>{{VAR}}</code> downstream)<br/>
+      &nbsp;&nbsp;&bull; <code>headers</code> <em>(dict)</em> &amp; <code>cookies</code> <em>(dict)</em>: headers and cookies from prior request<br/>
+      &nbsp;&nbsp;&bull; <code>json_data</code>: pre-parsed JSON response object (or <code>None</code>)<br/>
+      &nbsp;&nbsp;&bull; <code>body</code> <em>(str)</em> &amp; <code>status</code> <em>(int)</em>: raw response body and HTTP code<br/>
+      &nbsp;&nbsp;&bull; <code>response</code> / <code>resp</code>: helper with <code>.status_code</code>, <code>.ok</code>, <code>.text</code>, <code>.json()</code>, <code>.soup()</code><br/>
+      &bull; <strong>Set Variables:</strong> <code>variables['KEY'] = val</code>, <code>result = {'KEY': val}</code>, <code>return {'KEY': val}</code>, or top-level <code>var = val</code>
     </div>
     <div class="insp-label" style="display:flex;justify-content:space-between;align-items:center;">
       <span>Python Code</span>

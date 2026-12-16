@@ -268,34 +268,81 @@ class ResponseHelper:
             return _json.loads(self.text)
         return None
 
+    def soup(self, parser="html.parser"):
+        from bs4 import BeautifulSoup as _BeautifulSoup
+        return _BeautifulSoup(self.text, parser)
+
     def __repr__(self):
         return f"<Response [{self.status_code}]>"
 
 
+_ALLOWED_CODE_MODULES = {"json", "bs4"}
+_FORBIDDEN_CODE_ATTRS = {
+    "__subclasses__", "__globals__", "__code__", "__closure__",
+    "__builtins__", "__dict__", "__mro__", "__bases__", "__base__",
+    "__class__", "__getattribute__", "sys", "os", "subprocess",
+    "modules", "io", "warnings", "codecs",
+}
+_FORBIDDEN_CODE_NAMES = {
+    "open", "eval", "exec", "compile", "breakpoint", "exit", "quit",
+    "input", "help", "vars", "__builtins__", "__import__",
+}
+
+
+def _validate_code_ast(tree):
+    import ast
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root not in _ALLOWED_CODE_MODULES:
+                    raise ImportError(
+                        f"Importing module '{alias.name}' is not allowed in Code node. "
+                        f"Only 'json' and 'bs4' are permitted."
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            if not node.module:
+                raise ImportError("Relative imports are not allowed in Code node.")
+            root = node.module.split(".")[0]
+            if root not in _ALLOWED_CODE_MODULES:
+                raise ImportError(
+                    f"Importing from '{node.module}' is not allowed in Code node. "
+                    f"Only 'json' and 'bs4' are permitted."
+                )
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _FORBIDDEN_CODE_ATTRS:
+                raise PermissionError(
+                    f"Access to attribute '{node.attr}' is forbidden for security in Code node."
+                )
+        elif isinstance(node, ast.Name):
+            if node.id in _FORBIDDEN_CODE_NAMES:
+                raise PermissionError(
+                    f"Use of '{node.id}' is forbidden for security in Code node."
+                )
+
+
 def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: dict, body: str, status: int):
     """Execute a user Python script to transform data and set/update flow variables."""
+    import ast
     import builtins
     import contextlib
     import io
     import json as _json
-    import re as _re
-    import base64 as _base64
-    import urllib.parse as _urlparse
-    import math as _math
-    import hashlib as _hashlib
-    import datetime as _datetime
-    import time as _time
     import traceback
+    import bs4 as _bs4
+    from bs4 import BeautifulSoup as _BeautifulSoup
 
     stdout_buf = io.StringIO()
 
     # Make json.load tolerant so passing a string (e.g. json.load(body)) works without error
-    _orig_json_load = _json.load
-    def _tolerant_json_load(fp, *args, **kwargs):
-        if isinstance(fp, (str, bytes)):
-            return _json.loads(fp, *args, **kwargs)
-        return _orig_json_load(fp, *args, **kwargs)
-    _json.load = _tolerant_json_load
+    if not getattr(_json.load, "_is_tolerant", False):
+        _orig_json_load = _json.load
+        def _tolerant_json_load(fp, *args, **kwargs):
+            if isinstance(fp, (str, bytes)):
+                return _json.loads(fp, *args, **kwargs)
+            return _orig_json_load(fp, *args, **kwargs)
+        _tolerant_json_load._is_tolerant = True
+        _json.load = _tolerant_json_load
 
     json_data = None
     json_parse_error = None
@@ -313,10 +360,30 @@ def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: di
         json_data=json_data,
     )
 
-    # Provide full Python builtins so imports (import json, re, math, requests, etc.)
-    # and standard library / installed modules work out of the box.
+    # Restrict builtins and provide safe __import__ allowing only json and bs4
+    _orig_import = builtins.__import__
+    def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if not name:
+            raise ImportError("Import name cannot be empty.")
+        root = name.split(".")[0]
+        if root not in _ALLOWED_CODE_MODULES:
+            raise ImportError(
+                f"Importing module '{name}' is not allowed in Code node. "
+                f"Only 'json' and 'bs4' are permitted."
+            )
+        return _orig_import(name, globals, locals, fromlist, level)
+
+    _orig_getattr = builtins.getattr
+    def _safe_getattr(obj, name, *args):
+        if str(name) in _FORBIDDEN_CODE_ATTRS:
+            raise AttributeError(f"Access to attribute '{name}' is forbidden for security in Code node.")
+        return _orig_getattr(obj, name, *args)
+
     builtins_dict = dict(builtins.__dict__)
-    # Override print to write to stdout_buf by default
+    for fn in _FORBIDDEN_CODE_NAMES:
+        builtins_dict.pop(fn, None)
+    builtins_dict["__import__"] = _safe_import
+    builtins_dict["getattr"] = _safe_getattr
     builtins_dict["print"] = lambda *args, **kw: print(*args, file=kw.pop("file", stdout_buf), **kw)
 
     script_variables = dict(variables or {})
@@ -327,16 +394,10 @@ def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: di
         "__name__": "__main__",
         "__file__": "code_node.py",
         "__builtins__": builtins_dict,
-        # Pre-import common convenience modules
+        # Strictly allow json and bs4
         "json": _json,
-        "re": _re,
-        "base64": _base64,
-        "urllib_parse": _urlparse,
-        "urlparse": _urlparse,
-        "math": _math,
-        "hashlib": _hashlib,
-        "datetime": _datetime,
-        "time": _time,
+        "bs4": _bs4,
+        "BeautifulSoup": _BeautifulSoup,
         # Injected response & context data
         "variables": script_variables,
         "headers": script_headers,
@@ -350,7 +411,7 @@ def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: di
 
     raw_code = (code_str or "").strip()
     if not raw_code:
-        return True, None, "", dict(variables or {})
+        return True, None, "", dict(variables or {}), {}
 
     initial_keys = set(script_globals.keys())
 
@@ -358,7 +419,9 @@ def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: di
     code_obj = None
     is_wrapped = False
     try:
-        code_obj = compile(raw_code, "code_node.py", "exec")
+        tree = ast.parse(raw_code)
+        _validate_code_ast(tree)
+        code_obj = compile(tree, "code_node.py", "exec")
     except SyntaxError as se:
         if "return" in str(se):
             # Snippet uses top-level return statement -> wrap in function entrypoint
@@ -370,12 +433,16 @@ def execute_code_node(code_str: str, variables: dict, headers: dict, cookies: di
                 + "\n_ret_val = _user_entrypoint()"
             )
             try:
-                code_obj = compile(wrapped_code, "code_node.py", "exec")
+                tree_wrapped = ast.parse(wrapped_code)
+                _validate_code_ast(tree_wrapped)
+                code_obj = compile(tree_wrapped, "code_node.py", "exec")
                 is_wrapped = True
             except Exception as e_wrap:
-                return False, f"SyntaxError in code: {e_wrap}", stdout_buf.getvalue(), dict(variables or {})
+                return False, f"SyntaxError in code: {e_wrap}", stdout_buf.getvalue(), dict(variables or {}), {}
         else:
-            return False, f"SyntaxError: {se}", stdout_buf.getvalue(), dict(variables or {})
+            return False, f"SyntaxError: {se}", stdout_buf.getvalue(), dict(variables or {}), {}
+    except Exception as e_parse:
+        return False, f"{type(e_parse).__name__}: {e_parse}", stdout_buf.getvalue(), dict(variables or {}), {}
 
     try:
         # Redirect sys.stdout and sys.stderr to capture user prints and logging

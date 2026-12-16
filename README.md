@@ -13,9 +13,9 @@ Send requests, manage environments, build requests from natural language via AI,
 - **Headers & Cookies** — collapsible editors per request
 - **Environment variables** — `{{VAR}}` substitution across URL, headers, cookies, and body
 - **Visual API Flows** — compose multi-step automated workflows on an interactive canvas (`/flow.html`)
-- **Python Script Nodes** — write full Python scripts (`import json`, `re`, `requests`, `base64`, etc.) with response helpers, data extraction, and variable exports
+- **Python Script Nodes** — write sandboxed Python scripts (`json`, `bs4` / BeautifulSoup) with response helpers, data extraction, and variable exports
 - **Shared Session & Cookie Jar** — automated `Set-Cookie` handling and authentication carry-over across flow steps
-- **True Zero-Knowledge Security** — master password never touches the server; authentication tokens and vault encryption keys are derived client-side via PBKDF2
+- **Client-Side Vault Encryption** — master password never touches the server; authentication tokens and vault encryption keys are derived client-side via PBKDF2
 - **5-Minute Inactivity Auto-Lock** — browser automatically purges encryption keys and decrypted variables from memory when idle
 - **Rate-Limited Quick PIN Unlock** — fast PIN unlock with progressive rate-limiting protection and master password fallback
 - **Atomic Vault Re-Keying** — change passwords with zero data loss through in-browser atomic vault re-encryption
@@ -117,7 +117,7 @@ Forgot the password? Reset it:
 2. Give it a name
 3. Find it in the **Requests** sidebar tab for quick access
 
-### Multi-User & Zero-Knowledge Sync
+### Multi-User & Client-Side Encrypted Sync
 
 1. Click **Register** in the top-right corner to create an account.
 2. The browser generates a client-side authentication token (`auth_key`) via PBKDF2 — your plaintext password **never touches the network or the server**.
@@ -146,12 +146,38 @@ Curlix includes a full node-based workflow builder for multi-step API chains, au
 2. **Set Variable Node**:
    - Define or compute static and dynamic flow variables between steps.
 3. **Python Code Node**:
-   - Write full Python scripts or functions with standard library and installed package imports (`import json`, `re`, `math`, `base64`, `requests`, `hashlib`, etc.).
+   - Write sandboxed Python scripts or functions to transform data and parse responses.
+   - **Allowed Imports**: Strictly restricted to `json` and `bs4` (`BeautifulSoup`) for security; all other modules (such as `os`, `sys`, `subprocess`, `requests`) and unsafe builtins (`open`, `eval`, `exec`) are blocked.
    - Access injected runtime context:
-     - `variables` *(dict)* — read and write flow variables.
-     - `response` / `resp` — helper object with `.status_code`, `.headers`, `.cookies`, `.text`, `.json()`, and `.ok`.
+     - `variables` *(dict)* — read and write flow variables (`variables['KEY'] = val`).
+     - `response` / `resp` — helper object with `.status_code`, `.headers`, `.cookies`, `.text`, `.json()`, `.soup()`, and `.ok`.
      - `json_data` — pre-parsed JSON response body (or `None` if non-JSON).
      - `headers` *(dict)*, `cookies` *(dict)*, `body` *(str)*, `status` *(int)*.
+     - `json`, `bs4`, `BeautifulSoup` — pre-injected into globals for convenience.
+   - **Example Usage**:
+     ```python
+     import json
+     from bs4 import BeautifulSoup
+
+     # 1. Inspect status & raw body
+     print(f"Status: {status}, Body length: {len(body)}")
+
+     # 2. Inspect headers & cookies
+     content_type = headers.get('content-type', '')
+     token = cookies.get('session_id') or cookies.get('token', '')
+
+     # 3. Work with JSON responses
+     if json_data:
+         variables['USER_ID'] = json_data.get('id', '')
+
+     # 4. Work with HTML responses
+     elif 'html' in content_type or '<html' in body:
+         soup = response.soup()  # or BeautifulSoup(body, 'html.parser')
+         variables['PAGE_TITLE'] = soup.title.string.strip() if soup.title else ''
+
+     # 5. Set variables for downstream steps (accessible as {{KEY}})
+     variables['STATUS_CODE'] = status
+     ```
    - **Flexible variable export**:
      - `variables['TOKEN'] = val`
      - `result = {'TOKEN': val}`
@@ -245,9 +271,12 @@ You can connect Curlix to a free Cloudflare D1 (SQLite) database over HTTP so yo
   export CLOUDFLARE_D1_API_TOKEN="your_api_token"
   ```
 
-## Security & Zero-Knowledge Architecture
+## Security & Client-Side Encryption Architecture
 
-Curlix is engineered around a **true zero-knowledge** security model where the server and database never receive the user's master password, and cannot decrypt user environment variables.
+Curlix is engineered around a client-side encryption model where the server never receives the user's plaintext master password, and stored environment variables are encrypted at rest in the database using client-side AES-GCM.
+
+> **Note on Runtime Request Execution:**
+> While environment variables are encrypted at rest in the database and the master password never touches the server, active flow runs and proxy requests dispatch HTTP calls from the backend server. During execution, decrypted variables needed for the flow run are transmitted over TLS/WebSocket and held in memory on the backend to substitute `{{VAR}}` tokens and execute requests.
 
 ### Key Derivation & Two-Key Separation
 
@@ -352,7 +381,7 @@ Curlix is verified through manual testing. Check these areas after changes:
 
 ## License
 
-Private / internal — Curlix is provided for internal use.
+This project is licensed under the MIT License with Attribution Requirement. Anyone using, modifying, or distributing this code must include the note: **"(inspired by Curlix)"**. See the [LICENSE](LICENSE) file for details.
 
 ---
 
